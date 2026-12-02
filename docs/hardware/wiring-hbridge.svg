@@ -338,7 +338,7 @@
 <polyline points="891,346 909,346" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="894,349 906,349" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="897,352 903,352" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="914" y="332" font-size="11" text-anchor="start" fill="#111111" font-weight="normal">100nF</text>
+<text x="914" y="351" font-size="11" text-anchor="start" fill="#111111" font-weight="normal">100nF</text>
 <polyline points="900,310 900,286" fill="none" stroke="#0050d0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="900,300 900,276" fill="none" stroke="#0050d0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polygon points="900,286 893,300 907,300" fill="#fff" stroke="#111111" stroke-width="1.5"/>
@@ -368,7 +368,7 @@
 <polyline points="891,466 909,466" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="894,469 906,469" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="897,472 903,472" fill="none" stroke="#111111" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
-<text x="914" y="452" font-size="11" text-anchor="start" fill="#111111" font-weight="normal">100nF</text>
+<text x="914" y="471" font-size="11" text-anchor="start" fill="#111111" font-weight="normal">100nF</text>
 <polyline points="900,430 900,406" fill="none" stroke="#0050d0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polyline points="900,420 900,396" fill="none" stroke="#0050d0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <polygon points="900,406 893,420 907,420" fill="#fff" stroke="#111111" stroke-width="1.5"/>

@@ -16,7 +16,7 @@ roof through one of two interchangeable back-ends:
 | Commercial garage/gate kit with one level input | [wiring-gate.svg](wiring-gate.svg) | 2 (GateLevel) |
 
 Both variants use the same endstops, local buttons, beacon, status LED and I2C sensors. All pin numbers are the
-firmware defaults (`src/Config.h`) and can be changed in the web UI.
+firmware defaults (`include/Config.h`) and can be changed in the web UI.
 
 ## 2. Choosing a back-end
 
@@ -281,7 +281,7 @@ Use a 5 V opto-isolated, active-LOW module (1 channel; 2 channels if you prefer 
 
 ## 12. Firmware settings reference
 
-Names verified against `src/SettingsManager.h` and `src/Config.h`.
+Names verified against `src/SettingsManager.h` and `include/Config.h`.
 
 | Hardware choice | Setting | Default |
 |---|---|---|
