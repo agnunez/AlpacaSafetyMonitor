@@ -91,16 +91,23 @@ var AlpacaApp = (function () {
 
         // Sensor health
         api("GET", "/api/sensors/health").done(function (d) {
-            var html = '<table class="table table-sm table-bordered">';
-            html += '<thead><tr><th>Sensor</th><th>Health</th><th>Value</th></tr></thead><tbody>';
-            if (d.sensors) {
-                $.each(d.sensors, function (i, s) {
-                    html += '<tr><td>' + s.name + '</td><td>' + healthBadge(s.health) +
-                        '</td><td>' + (s.value !== undefined ? s.value.toFixed(2) : "N/A") + '</td></tr>';
+            var $t = $('<table class="table table-sm table-bordered"></table>');
+            $t.append('<thead><tr><th>Sensor</th><th>Health</th><th>Age</th><th>Values</th></tr></thead>');
+            var $b = $("<tbody></tbody>");
+            $.each(d.sensors || [], function (i, s) {
+                var $tr = $("<tr></tr>");
+                $tr.append($("<td></td>").text(s.name));
+                $tr.append($("<td></td>").html(healthBadge(String(s.health).replace(/[^A-Z]/g, ""))));
+                $tr.append($("<td></td>").text(s.age_ms === null || s.age_ms === undefined ? "N/A" : (s.age_ms / 1000).toFixed(0) + " s"));
+                var parts = [];
+                $.each(s.values || {}, function (k, v) {
+                    parts.push(k + "=" + (v === null || v === undefined ? "N/A" : Number(v).toFixed(k === "sky_brightness" ? 4 : 2)));
                 });
-            }
-            html += '</tbody></table>';
-            $("#sensor-health").html(html);
+                $tr.append($("<td></td>").text(parts.join("  ")));
+                $b.append($tr);
+            });
+            $t.append($b);
+            $("#sensor-health").empty().append($t);
         }).fail(function () {
             showAlert("#sensor-health", "Failed to load sensor data", "danger");
         });
@@ -301,6 +308,7 @@ var AlpacaApp = (function () {
             $("#hw-scl").val(d.i2c_scl);
             $("#hw-bme-addr").val(d.bme280_addr ? "0x" + d.bme280_addr.toString(16).toUpperCase() : "");
             $("#hw-mlx-addr").val(d.mlx90614_addr ? "0x" + d.mlx90614_addr.toString(16).toUpperCase() : "");
+            $("#hw-tsl-enabled").prop("checked", !!d.tsl2591_enabled);
             $("#hw-led").val(d.wifi_led_pin);
             $("#hw-interval").val(d.measure_interval_ms);
             $("#hw-apikey-state").text(d.api_key_set ? "set" : "not set");
@@ -318,6 +326,7 @@ var AlpacaApp = (function () {
             i2c_scl: parseInt($("#hw-scl").val(), 10),
             bme280_addr: parseInt($("#hw-bme-addr").val(), 16),
             mlx90614_addr: parseInt($("#hw-mlx-addr").val(), 16),
+            tsl2591_enabled: $("#hw-tsl-enabled").is(":checked"),
             wifi_led_pin: parseInt($("#hw-led").val(), 10),
             measure_interval_ms: parseInt($("#hw-interval").val(), 10)
         };
@@ -328,7 +337,7 @@ var AlpacaApp = (function () {
         api("POST", "/api/hardware", data).done(function () {
             if (clearKey) { storeApiKey(""); $("#api-key-local").val(""); }
             else if (newKey) { storeApiKey(newKey); $("#api-key-local").val(newKey); }
-            showAlert("#hw-form", "Hardware settings saved. Reboot to apply I2C changes.", "success");
+            showAlert("#hw-form", "Hardware settings saved. Reboot to apply I2C / sensor changes.", "success");
             loadHardware();
         }).fail(function (xhr) {
             showAlertText("#hw-form", errText(xhr, "Save failed"), "danger");

@@ -125,6 +125,6 @@ private:
     void _computeAggregate();
     void _updateTrends(unsigned long deltaMs);
     float _computeRate(const CircularBuffer<float, 12>& buf) const;
-    bool _sensorUsable(ISensor* s) const;
+    bool _fetch(sensorcore::Measurement m, float& v) const;   // fresh, healthy, finite
     bool _trendForceUnsafe() const;
 };

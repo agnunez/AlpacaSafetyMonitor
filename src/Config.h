@@ -15,6 +15,8 @@
 #define DEFAULT_I2C_SCL         21
 #define DEFAULT_BME280_ADDR     0x76
 #define DEFAULT_MLX90614_ADDR   0x5A
+#define DEFAULT_TSL2591_ADDR    0x29
+#define DEFAULT_TSL2591_ENABLED false     // optional SQM light sensor (reboot to apply)
 
 // GPIO defaults
 #define DEFAULT_WIFI_LED_PIN    23

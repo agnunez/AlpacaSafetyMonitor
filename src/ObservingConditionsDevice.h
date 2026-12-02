@@ -3,20 +3,16 @@
 #include "AlpacaObservingConditions.h"
 #include "SensorManager.h"
 
-// ASCOM ObservingConditions (interface v2). Values are read straight from the sensors:
-// no cached copy. Anything the hardware does not measure answers NotImplemented; a sensor
-// without a valid reading answers ValueNotSet.
+// ASCOM ObservingConditions (interface v2), table-driven over sensorcore::Measurement.
+// Values come from the sensor registry cache. Anything no registered sensor provides answers
+// NotImplemented; a provided property without a valid reading answers ValueNotSet.
 class ObservingConditionsDevice : public AlpacaObservingConditions {
 private:
     SensorManager& _sensors;
 
-    enum Prop { P_Temperature, P_Humidity, P_Pressure, P_DewPoint, P_SkyTemperature, P_CloudCover, P_Unimplemented, P_Unknown };
-    static Prop propFromName(const char* name);
-    ISensor* sensorFor(Prop p) const;
-    float rawValue(Prop p) const;     // NaN when the sensor has no valid reading
-    // false -> a ValueNotSet response was sent
-    bool value(AsyncWebServerRequest* r, Prop p, double& out);
-    void getValue(AsyncWebServerRequest* r, Prop p);
+    // A property is implemented iff a registered sensor provides it (decided at boot).
+    // Registered but no fresh/healthy value -> ValueNotSet; not provided -> NotImplemented.
+    void getValue(AsyncWebServerRequest* r, sensorcore::Measurement m);
     void notImplemented(AsyncWebServerRequest* r, const char* what);
 
 public:

@@ -13,7 +13,7 @@ bool MLX90614Sensor::begin()
     // Adafruit begin() deletes its previous I2C device before re-creating it (no leak on retry)
     _initialized = _mlx.begin(_address, &_wire);
     if (_initialized) {
-        _consecutiveFailures = 0;
+        commitReconnected();
         Serial.println(F("# MLX90614: initialized OK"));
     } else {
         Serial.printf("# MLX90614: init FAILED at address 0x%02X\n", _address);
@@ -27,7 +27,7 @@ bool MLX90614Sensor::read()
 
     if (!_initialized) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         return false;
     }
 
@@ -37,14 +37,14 @@ bool MLX90614Sensor::read()
     // NaN check -- MLX90614 returns NaN on bus error
     if (isnan(ta) || isnan(to)) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         Serial.println(F("# MLX90614: NaN detected in reading"));
         return false;
     }
 
-    if (ta < TA_MIN_C || ta > TA_MAX_C || to < TO_MIN_C || to > TO_MAX_C) {
+    if (!sensorcore::inRange(ta, TA_MIN_C, TA_MAX_C) || !sensorcore::inRange(to, TO_MIN_C, TO_MAX_C)) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         Serial.printf("# MLX90614: reading out of range (Ta=%.1f To=%.1f)\n", ta, to);
         return false;
     }
@@ -66,29 +66,10 @@ bool MLX90614Sensor::read()
     if (_cloudCover > 100.0f) _cloudCover = 100.0f;
     if (_cloudCover < 0.0f)   _cloudCover = 0.0f;
 
-    _consecutiveFailures = 0;
-    _hasData = true;
-    _lastSuccessMs = (uint32_t)millis();
+    stage(sensorcore::Measurement::SkyTemperature, _skyTemperature);
+    stage(sensorcore::Measurement::CloudCover,     _cloudCover);
+    commitSuccess();
     return true;
-}
-
-SensorHealth MLX90614Sensor::health() const
-{
-    if (_consecutiveFailures >= FAILED_THRESHOLD)   return SensorHealth::FAILED;
-    if (_consecutiveFailures >= DEGRADED_THRESHOLD) return SensorHealth::DEGRADED;
-    return SensorHealth::OK;
-}
-
-bool MLX90614Sensor::tryReconnect()
-{
-    unsigned long now = millis();
-    if (now - _lastReconnectAttempt < RECONNECT_INTERVAL_MS) {
-        return false;   // Too soon since last attempt
-    }
-    _lastReconnectAttempt = now;
-
-    Serial.println(F("# MLX90614: attempting reconnect..."));
-    return begin();
 }
 
 void MLX90614Sensor::toJson(JsonObject& obj) const

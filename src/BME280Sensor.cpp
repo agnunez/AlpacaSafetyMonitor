@@ -13,7 +13,7 @@ bool BME280Sensor::begin()
     // re-calling it on reconnect on the same instance does not leak.
     _initialized = _bme.begin(_address, &_wire);
     if (_initialized) {
-        _consecutiveFailures = 0;
+        commitReconnected();
         Serial.println(F("# BME280: initialized OK"));
     } else {
         Serial.printf("# BME280: init FAILED at address 0x%02X\n", _address);
@@ -27,7 +27,7 @@ bool BME280Sensor::read()
 
     if (!_initialized) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         return false;
     }
 
@@ -38,16 +38,16 @@ bool BME280Sensor::read()
     // NaN check -- BME280 returns NaN on bus error
     if (isnan(t) || isnan(h) || isnan(p)) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         Serial.println(F("# BME280: NaN detected in reading"));
         return false;
     }
 
     // Range check -- a floating/garbled bus can return plausible-looking garbage
-    if (t < T_MIN_C || t > T_MAX_C || h < RH_MIN || h > RH_MAX ||
-        p < P_MIN_HPA || p > P_MAX_HPA) {
+    using sensorcore::inRange;
+    if (!inRange(t, T_MIN_C, T_MAX_C) || !inRange(h, RH_MIN, RH_MAX) || !inRange(p, P_MIN_HPA, P_MAX_HPA)) {
         _failedReads++;
-        _consecutiveFailures++;
+        commitFailure();
         Serial.printf("# BME280: reading out of range (T=%.1f RH=%.1f P=%.1f)\n", t, h, p);
         return false;
     }
@@ -57,29 +57,13 @@ bool BME280Sensor::read()
     _pressure    = p;
     _dewpoint    = safetycore::dewPoint(_temperature, _humidity);   // Magnus; NaN if undefined
 
-    _consecutiveFailures = 0;
-    _hasData = true;
-    _lastSuccessMs = (uint32_t)millis();
+    using sensorcore::Measurement;
+    stage(Measurement::Temperature, _temperature);
+    stage(Measurement::Humidity,    _humidity);
+    stage(Measurement::Pressure,    _pressure);
+    stage(Measurement::DewPoint,    _dewpoint);
+    commitSuccess();
     return true;
-}
-
-SensorHealth BME280Sensor::health() const
-{
-    if (_consecutiveFailures >= FAILED_THRESHOLD)   return SensorHealth::FAILED;
-    if (_consecutiveFailures >= DEGRADED_THRESHOLD) return SensorHealth::DEGRADED;
-    return SensorHealth::OK;
-}
-
-bool BME280Sensor::tryReconnect()
-{
-    unsigned long now = millis();
-    if (now - _lastReconnectAttempt < RECONNECT_INTERVAL_MS) {
-        return false;   // Too soon since last attempt
-    }
-    _lastReconnectAttempt = now;
-
-    Serial.println(F("# BME280: attempting reconnect..."));
-    return begin();
 }
 
 void BME280Sensor::toJson(JsonObject& obj) const

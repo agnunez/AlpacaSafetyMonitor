@@ -135,6 +135,7 @@ void setup()
         root["i2c_scl"] = hw.i2c_scl;
         root["bme280_addr"] = hw.bme280_addr;
         root["mlx90614_addr"] = hw.mlx90614_addr;
+        root["tsl2591_enabled"] = hw.tsl2591_enabled;
         root["wifi_led_pin"] = hw.wifi_led_pin;
         root["measure_interval_ms"] = hw.measure_interval_ms;
         root["api_key_set"] = (hw.api_key[0] != '\0');   // never expose the key itself
@@ -164,6 +165,9 @@ void setup()
         hw.i2c_scl = obj["i2c_scl"] | hw.i2c_scl;
         hw.bme280_addr = obj["bme280_addr"] | hw.bme280_addr;
         hw.mlx90614_addr = obj["mlx90614_addr"] | hw.mlx90614_addr;
+        const bool oldTsl = hw.tsl2591_enabled;
+        hw.tsl2591_enabled = obj["tsl2591_enabled"] | hw.tsl2591_enabled;
+        const bool rebootRequired = (hw.tsl2591_enabled != oldTsl);   // registry is built once at boot
         if (hw.i2c_sda != oldSda || hw.i2c_scl != oldScl ||
             hw.bme280_addr != oldBme || hw.mlx90614_addr != oldMlx) {
             i2cReconfigPending = true;   // applied from loop(), never from the async task
@@ -171,7 +175,8 @@ void setup()
         hw.wifi_led_pin = obj["wifi_led_pin"] | hw.wifi_led_pin;
         hw.measure_interval_ms = obj["measure_interval_ms"] | hw.measure_interval_ms;
         settings.saveSettings();
-        request->send(200, "application/json", F("{\"success\":true}"));
+        request->send(200, "application/json", rebootRequired ? F("{\"success\":true,\"reboot_required\":true}")
+                                                              : F("{\"success\":true}"));
     });
     srv->addHandler(hwHandler);
 

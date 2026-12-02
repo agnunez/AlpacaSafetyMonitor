@@ -52,25 +52,27 @@ void SensorManager::_initWire()
                   hw.i2c_sda, hw.i2c_scl, (unsigned)I2C_TIMEOUT_MS);
 }
 
-// Create instances once; afterwards only update addresses and re-begin them.
+// Create instances once (registration order == provider priority); afterwards only
+// re-apply addresses and re-begin them.
 bool SensorManager::_beginSensors()
 {
     const HardwareConfig& hw = _settings.hardware();
 
-    if (!_bme) _bme = new BME280Sensor(*_wire, hw.bme280_addr);
-    else       _bme->setAddress(hw.bme280_addr);
-    if (!_mlx) _mlx = new MLX90614Sensor(*_wire, hw.mlx90614_addr);
-    else       _mlx->setAddress(hw.mlx90614_addr);
-
-    bool bmeOk = _bme->begin();
-    bool mlxOk = _mlx->begin();
-
-    if (bmeOk && mlxOk) {
-        Serial.println(F("# SensorManager: all sensors initialized OK"));
+    if (_count == 0) {
+        _sensors[_count++] = new BME280Sensor(*_wire, hw.bme280_addr);
+        _sensors[_count++] = new MLX90614Sensor(*_wire, hw.mlx90614_addr);
+        if (hw.tsl2591_enabled) _sensors[_count++] = new TSL2591Sensor(*_wire);
+        for (size_t i = 0; i < _count; i++) _providesMask |= _sensors[i]->provides();
     } else {
-        Serial.println(F("# SensorManager: one or more sensors FAILED to initialize"));
+        for (size_t i = 0; i < _count; i++) _sensors[i]->applyConfig(hw);
     }
-    return bmeOk && mlxOk;
+
+    bool allOk = true;
+    for (size_t i = 0; i < _count; i++) allOk = _sensors[i]->begin() && allOk;
+
+    Serial.println(allOk ? F("# SensorManager: all sensors initialized OK")
+                         : F("# SensorManager: one or more sensors FAILED to initialize"));
+    return allOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,8 +89,9 @@ bool SensorManager::begin()
 // ---------------------------------------------------------------------------
 void SensorManager::update()
 {
-    bool anyFailed = (_bme && _bme->health() == SensorHealth::FAILED) ||
-                     (_mlx && _mlx->health() == SensorHealth::FAILED);
+    bool anyFailed = false;
+    for (size_t i = 0; i < _count; i++)
+        if (_sensors[i]->health() == SensorHealth::FAILED) anyFailed = true;
     if (anyFailed) {
         unsigned long now = millis();
         if (now - _lastBusRecoveryMs >= BUS_RECOVERY_INTERVAL_MS) {
@@ -97,62 +100,65 @@ void SensorManager::update()
         }
     }
 
-    if (_bme) {
-        if (_bme->health() == SensorHealth::FAILED) {
-            _bme->tryReconnect();
-        }
-        _bme->read();
-    }
-
-    if (_mlx) {
-        if (_mlx->health() == SensorHealth::FAILED) {
-            _mlx->tryReconnect();
-        }
-        _mlx->read();
+    for (size_t i = 0; i < _count; i++) {
+        if (_sensors[i]->health() == SensorHealth::FAILED) _sensors[i]->tryReconnect();
+        _sensors[i]->read();   // I2C happens here only (loop context); TSL2591 never blocks
     }
 }
 
 // ---------------------------------------------------------------------------
-// Aggregated accessors -- delegate to individual sensors
+// Registry reads -- cached values only (no I2C, short spinlock copy per sensor)
 // ---------------------------------------------------------------------------
-float SensorManager::temperature() const
+bool SensorManager::read(sensorcore::Measurement m, float& v, uint32_t& ageMs, const char*& sensorName) const
 {
-    return _bme ? _bme->temperature() : NAN;
+    using namespace sensorcore;
+    ProviderInfo info[kMaxSensors];
+    float        vals[kMaxSensors];
+    const uint32_t now = (uint32_t)millis();
+    for (size_t i = 0; i < _count; i++) {
+        uint32_t lastOk = 0; SensorHealth h = SensorHealth::FAILED; bool hasData = false;
+        vals[i] = NAN;
+        info[i].provides = _sensors[i]->provides();
+        info[i].hasValue = _sensors[i]->snapshot(m, vals[i], lastOk, h, hasData) && hasData;
+        info[i].healthy  = (h != SensorHealth::FAILED);
+        info[i].ageMs    = now - lastOk;
+    }
+    // Registration order IS the priority.
+    int idx = selectProvider(info, _count, m);
+    if (idx < 0) return false;
+    v = vals[idx];
+    ageMs = info[idx].ageMs;
+    sensorName = _sensors[idx]->name();
+    return true;
 }
 
-float SensorManager::humidity() const
+float SensorManager::valueOrNan(sensorcore::Measurement m) const
 {
-    return _bme ? _bme->humidity() : NAN;
+    float v; uint32_t age; const char* nm;
+    return read(m, v, age, nm) ? v : NAN;
 }
 
-float SensorManager::pressure() const
+bool SensorManager::sensorDescription(sensorcore::Measurement m, char* out, size_t n) const
 {
-    return _bme ? _bme->pressure() : NAN;
+    for (size_t i = 0; i < _count; i++) {
+        if (_sensors[i]->provides() & sensorcore::measurementBit(m)) {
+            snprintf(out, n, "%s sensor, health %s", _sensors[i]->name(), healthToString(_sensors[i]->health()));
+            return true;
+        }
+    }
+    return false;
 }
 
-float SensorManager::dewpoint() const
+bool SensorManager::minAgeMs(uint32_t& out) const
 {
-    return _bme ? _bme->dewpoint() : NAN;
-}
-
-float SensorManager::skyTemperature() const
-{
-    return _mlx ? _mlx->skyTemperature() : NAN;
-}
-
-float SensorManager::ambientTemperature() const
-{
-    return _mlx ? _mlx->ambientTemp() : NAN;
-}
-
-float SensorManager::cloudCover() const
-{
-    return _mlx ? _mlx->cloudCover() : NAN;
-}
-
-float SensorManager::turbulenceDb() const
-{
-    return _mlx ? _mlx->noiseDb() : NAN;
+    bool any = false;
+    const uint32_t now = (uint32_t)millis();
+    for (size_t i = 0; i < _count; i++) {
+        if (!_sensors[i]->hasValidData()) continue;
+        uint32_t age = now - _sensors[i]->lastSuccessMs();
+        if (!any || age < out) { out = age; any = true; }
+    }
+    return any;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,44 +166,62 @@ float SensorManager::turbulenceDb() const
 // ---------------------------------------------------------------------------
 bool SensorManager::allSensorsOk() const
 {
-    if (!_bme || !_mlx) return false;
-    return _bme->health() == SensorHealth::OK
-        && _mlx->health() == SensorHealth::OK;
+    if (_count == 0) return false;
+    for (size_t i = 0; i < _count; i++)
+        if (_sensors[i]->health() != SensorHealth::OK) return false;
+    return true;
 }
 
 SensorHealth SensorManager::overallHealth() const
 {
-    if (!_bme || !_mlx) return SensorHealth::FAILED;
-
-    SensorHealth bh = _bme->health();
-    SensorHealth mh = _mlx->health();
-
-    // Worst-of: if either is FAILED, overall is FAILED; etc.
-    if (bh == SensorHealth::FAILED || mh == SensorHealth::FAILED)
-        return SensorHealth::FAILED;
-    if (bh == SensorHealth::DEGRADED || mh == SensorHealth::DEGRADED)
-        return SensorHealth::DEGRADED;
-    return SensorHealth::OK;
+    if (_count == 0) return SensorHealth::FAILED;
+    // Worst-of: any FAILED -> FAILED; else any DEGRADED -> DEGRADED
+    SensorHealth worst = SensorHealth::OK;
+    for (size_t i = 0; i < _count; i++) {
+        SensorHealth h = _sensors[i]->health();
+        if ((uint8_t)h > (uint8_t)worst) worst = h;
+    }
+    return worst;
 }
 
 // ---------------------------------------------------------------------------
-// JSON health report for web UI
+// JSON health report (web UI, MQTT)
 // ---------------------------------------------------------------------------
 String SensorManager::healthJson() const
 {
-    DynamicJsonDocument doc(512);
+    using namespace sensorcore;
+    DynamicJsonDocument doc(4096);
     JsonObject root = doc.to<JsonObject>();
 
     root["overall"] = healthToString(overallHealth());
 
-    if (_bme) {
-        JsonObject bmeObj = root.createNestedObject("bme280");
-        _bme->toJson(bmeObj);
+    // Legacy per-sensor objects, keyed by lowercase sensor name ("bme280", "mlx90614", ...)
+    for (size_t i = 0; i < _count; i++) {
+        String key = _sensors[i]->name();
+        key.toLowerCase();
+        JsonObject o = root.createNestedObject(key);
+        _sensors[i]->toJson(o);
     }
 
-    if (_mlx) {
-        JsonObject mlxObj = root.createNestedObject("mlx90614");
-        _mlx->toJson(mlxObj);
+    // Generic array
+    const uint32_t now = (uint32_t)millis();
+    JsonArray arr = root.createNestedArray("sensors");
+    for (size_t i = 0; i < _count; i++) {
+        JsonObject o = arr.createNestedObject();
+        o["name"]   = _sensors[i]->name();
+        o["health"] = healthToString(_sensors[i]->health());
+        if (_sensors[i]->hasValidData()) o["age_ms"] = (uint32_t)(now - _sensors[i]->lastSuccessMs());
+        else                             o["age_ms"] = nullptr;
+        JsonObject vals = o.createNestedObject("values");
+        for (size_t k = 0; k < kMeasurementCount; k++) {
+            Measurement m = (Measurement)k;
+            if (!(_sensors[i]->provides() & measurementBit(m))) continue;
+            float v;
+            if (_sensors[i]->value(m, v))
+                vals[kMeasurementTable[k].jsonKey] = serialized(String(v, m == Measurement::SkyBrightness ? 4 : 2));
+            else
+                vals[kMeasurementTable[k].jsonKey] = nullptr;
+        }
     }
 
     String output;

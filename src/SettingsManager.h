@@ -16,6 +16,7 @@ struct HardwareConfig {
     int8_t  i2c_scl;
     uint8_t bme280_addr;
     uint8_t mlx90614_addr;
+    bool    tsl2591_enabled;        // optional SQM sensor (reboot to apply)
     int8_t  wifi_led_pin;
     uint32_t measure_interval_ms;
     char    hostname[33];

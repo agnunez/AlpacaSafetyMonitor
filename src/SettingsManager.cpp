@@ -28,6 +28,7 @@ void SettingsManager::applyDefaults()
     _hw.i2c_scl = DEFAULT_I2C_SCL;
     _hw.bme280_addr = DEFAULT_BME280_ADDR;
     _hw.mlx90614_addr = DEFAULT_MLX90614_ADDR;
+    _hw.tsl2591_enabled = DEFAULT_TSL2591_ENABLED;
     _hw.wifi_led_pin = DEFAULT_WIFI_LED_PIN;
     _hw.measure_interval_ms = DEFAULT_MEASURE_INTERVAL_MS;
     strlcpy(_hw.hostname, DEFAULT_HOSTNAME, sizeof(_hw.hostname));
@@ -159,6 +160,7 @@ void SettingsManager::_writeHardwareJson(JsonObject& obj)
     obj["i2c_scl"] = _hw.i2c_scl;
     obj["bme280_addr"] = _hw.bme280_addr;
     obj["mlx90614_addr"] = _hw.mlx90614_addr;
+    obj["tsl2591_enabled"] = _hw.tsl2591_enabled;
     obj["wifi_led_pin"] = _hw.wifi_led_pin;
     obj["measure_interval_ms"] = _hw.measure_interval_ms;
     obj["hostname"] = _hw.hostname;
@@ -171,6 +173,7 @@ void SettingsManager::_readHardwareJson(JsonObject& obj)
     _hw.i2c_scl = obj["i2c_scl"] | _hw.i2c_scl;
     _hw.bme280_addr = obj["bme280_addr"] | _hw.bme280_addr;
     _hw.mlx90614_addr = obj["mlx90614_addr"] | _hw.mlx90614_addr;
+    _hw.tsl2591_enabled = obj["tsl2591_enabled"] | _hw.tsl2591_enabled;
     _hw.wifi_led_pin = obj["wifi_led_pin"] | _hw.wifi_led_pin;
     _hw.measure_interval_ms = obj["measure_interval_ms"] | _hw.measure_interval_ms;
     const char* hostname = obj["hostname"];

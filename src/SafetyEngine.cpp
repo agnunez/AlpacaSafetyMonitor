@@ -93,18 +93,17 @@ void SafetyEngine::update(unsigned long deltaMs)
     }
 }
 
+// A measurement is usable when a healthy (not FAILED) sensor provides a finite value
+// and that data is fresh (last successful read within max(3x measure interval, 60 s)).
 // ---------------------------------------------------------------------------
-// A sensor is usable when it is not FAILED, has produced valid data and that
-// data is fresh (last successful read within max(3x measure interval, 60 s)).
-// ---------------------------------------------------------------------------
-bool SafetyEngine::_sensorUsable(ISensor* s) const
+bool SafetyEngine::_fetch(sensorcore::Measurement m, float& v) const
 {
-    if (s == nullptr) return false;
-    if (s->health() == SensorHealth::FAILED) return false;
-    if (!s->hasValidData()) return false;
+    uint32_t age = 0; const char* name = nullptr;
+    if (!_sensors.read(m, v, age, name)) return false;
+    if (isnan(v)) return false;
     unsigned long limit = kStaleIntervalFactor * (unsigned long)_settings.hardware().measure_interval_ms;
     if (limit < kStaleMinMs) limit = kStaleMinMs;
-    return (uint32_t)((uint32_t)millis() - s->lastSuccessMs()) <= limit;
+    return age <= limit;
 }
 
 // ---------------------------------------------------------------------------
@@ -114,8 +113,16 @@ void SafetyEngine::_evaluateMetrics()
 {
     using namespace safetycore;
     const SafetyConfig& cfg = _settings.safety();
-    bool bmeOk = _sensorUsable(_sensors.bme280());
-    bool mlxOk = _sensorUsable(_sensors.mlx90614());
+    using sensorcore::Measurement;
+    float temp = NAN, sky = NAN, hum = NAN, dew = NAN;
+    bool tOk = _fetch(Measurement::Temperature,    temp);
+    bool sOk = _fetch(Measurement::SkyTemperature, sky);
+    bool hOk = _fetch(Measurement::Humidity,       hum);
+    bool dOk = _fetch(Measurement::DewPoint,       dew);
+    if (!tOk) temp = NAN;
+    if (!sOk) sky  = NAN;
+    if (!hOk) hum  = NAN;
+    const float dewMargin = (tOk && dOk) ? temp - dew : NAN;
 
     struct Def {
         const SafetyThreshold* th;
@@ -123,10 +130,10 @@ void SafetyEngine::_evaluateMetrics()
         float value;
         Direction dir;
     } defs[METRIC_COUNT] = {
-        { &cfg.temperature, bmeOk, _sensors.temperature(),                       Direction::SafeAbove },
-        { &cfg.sky_temp,    mlxOk, _sensors.skyTemperature(),                    Direction::SafeBelow },
-        { &cfg.humidity,    bmeOk, _sensors.humidity(),                          Direction::SafeBelow },
-        { &cfg.dew_margin,  bmeOk, _sensors.temperature() - _sensors.dewpoint(), Direction::SafeAbove },
+        { &cfg.temperature, tOk, temp,      Direction::SafeAbove },
+        { &cfg.sky_temp,    sOk, sky,       Direction::SafeBelow },
+        { &cfg.humidity,    hOk, hum,       Direction::SafeBelow },
+        { &cfg.dew_margin,  tOk && dOk, dewMargin, Direction::SafeAbove },
     };
 
     _anyValid = false;

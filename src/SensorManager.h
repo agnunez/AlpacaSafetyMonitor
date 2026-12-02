@@ -3,10 +3,16 @@
 #include <Wire.h>
 #include <ArduinoJson.h>
 #include "ISensor.h"
+#include "SensorBase.h"
+#include "SensorCore.h"
 #include "BME280Sensor.h"
 #include "MLX90614Sensor.h"
+#include "TSL2591Sensor.h"
 #include "SettingsManager.h"
 
+// Sensor registry. Sensors are created once at boot (registration order == provider
+// priority). update() polls them (I2C, loop() context only). read()/provides()/... are
+// cached-only and safe to call from the AsyncTCP task.
 class SensorManager {
 public:
     explicit SensorManager(SettingsManager& settings);
@@ -14,42 +20,53 @@ public:
     // Initialize Wire bus and all sensors
     bool begin();
 
-    // Read all sensors; attempt reconnect on failed ones
+    // Poll all sensors; attempt reconnect on failed ones
     void update();
 
-    // --- Aggregated value accessors ---
-    float temperature()      const;   // BME280 temperature
-    float humidity()         const;   // BME280 humidity
-    float pressure()         const;   // BME280 pressure
-    float dewpoint()         const;   // BME280 dewpoint
-    float skyTemperature()   const;   // MLX90614 corrected sky temp
-    float ambientTemperature() const; // MLX90614 ambient
-    float cloudCover()       const;   // MLX90614 cloud cover %
-    float turbulenceDb()     const;   // MLX90614 noise dB
+    // --- Registry accessors (cached values only; never touch I2C; thread-safe) ---
+    // First healthy (not FAILED) registered sensor providing m that has a finite value.
+    // Registration order is the priority. ageMs = time since that sensor's last success.
+    bool read(sensorcore::Measurement m, float& v, uint32_t& ageMs, const char*& sensorName) const;
+
+    // Convenience: value or NaN
+    float valueOrNan(sensorcore::Measurement m) const;
+
+    // True when any REGISTERED sensor provides m (fixed at boot, independent of health)
+    bool provides(sensorcore::Measurement m) const {
+        return (_providesMask & sensorcore::measurementBit(m)) != 0;
+    }
+
+    // "<name> sensor, health <h>" for the first registered provider of m. False if none.
+    bool sensorDescription(sensorcore::Measurement m, char* out, size_t n) const;
+
+    // Smallest age over sensors that ever delivered data. False if none.
+    bool minAgeMs(uint32_t& out) const;
+
+    size_t            sensorCount() const { return _count; }
+    const SensorBase* sensorAt(size_t i) const { return i < _count ? _sensors[i] : nullptr; }
 
     // --- Health ---
     bool         allSensorsOk() const;
     SensorHealth overallHealth() const;
 
-    // JSON health report for web UI / diagnostics
+    // JSON health report for web UI / MQTT / diagnostics
     String healthJson() const;
 
-    // Re-initialize the Wire bus and both sensors from the current settings
+    // Re-initialize the Wire bus and all sensors from the current settings
     // (I2C pins and sensor addresses). Sensor instances are reused (never
-    // deleted), so pointers returned by bme280()/mlx90614() stay valid.
-    // Call from loop() context only (not from an async web handler).
+    // deleted). Call from loop() context only (not from an async web handler).
     void reconfigureI2C();
-
-    // Direct sensor access (for advanced callers)
-    BME280Sensor*    bme280()    { return _bme; }
-    MLX90614Sensor*  mlx90614()  { return _mlx; }
 
 private:
     SettingsManager& _settings;
 
     TwoWire*        _wire = nullptr;
-    BME280Sensor*   _bme  = nullptr;
-    MLX90614Sensor* _mlx  = nullptr;
+
+    // Registry: created once at boot (_beginSensors), never modified afterwards.
+    static constexpr size_t kMaxSensors = 8;
+    SensorBase*     _sensors[kMaxSensors] = {};
+    size_t          _count = 0;
+    uint32_t        _providesMask = 0;
 
     unsigned long   _lastBusRecoveryMs = 0;
 
