@@ -1,12 +1,11 @@
 #pragma once
 #include "AlpacaDevice.h"
 
-#define ALPACA_OBSERVINGCONDITIONS_INTERFACE_VERSION "3"
-
 class AlpacaObservingConditions : public AlpacaDevice
 {
     protected:
-        void aGetInterfaceVersion(AsyncWebServerRequest *request);
+        int interfaceVersion() const override { return 2; }
+        const char* setupTab() const override { return "tab-devices"; }
         virtual void aGetAveragePeriod(AsyncWebServerRequest *request) = 0;
         virtual void aPutAveragePeriod(AsyncWebServerRequest *request) = 0;
         virtual void aGetDewPoint(AsyncWebServerRequest *request) = 0;
@@ -27,5 +26,6 @@ class AlpacaObservingConditions : public AlpacaDevice
         virtual void aGetCloudCover(AsyncWebServerRequest *request) = 0;
         AlpacaObservingConditions() {strcpy(_device_type, "observingconditions");}
     public:
-        void registerCallbacks();
+        const char* deviceTypeName() const override { return "ObservingConditions"; }
+        void registerCallbacks() override;
 };

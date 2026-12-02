@@ -6,10 +6,6 @@
 
 class SafetyMonitorDevice : public AlpacaSafetyMonitor {
 private:
-    static uint8_t _n_devices;
-    static SafetyMonitorDevice* _device_array[4];
-    uint8_t _device_index;
-
     SafetyEngine&   _engine;
     DomeController& _dome;
     bool _issafe = false;
@@ -23,9 +19,10 @@ public:
     void updateSafetyState(bool safe);
 
     // ASCOM Alpaca getter
-    void aGetIsSafe(AsyncWebServerRequest* request);
+    void aGetIsSafe(AsyncWebServerRequest* request) override;
+    void writeDeviceState(alpaca::StateList& list) override;
 
     // JSON serialization for /setup web page (compatible with jsonFormer)
-    void aReadJson(JsonObject& root);
-    void aWriteJson(JsonObject& root);
+    void aReadJson(JsonObject& root) override;
+    void aWriteJson(JsonObject& root) override;
 };

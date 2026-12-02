@@ -3,66 +3,48 @@
 #include "AlpacaObservingConditions.h"
 #include "SensorManager.h"
 
+// ASCOM ObservingConditions (interface v2). Values are read straight from the sensors:
+// no cached copy. Anything the hardware does not measure answers NotImplemented; a sensor
+// without a valid reading answers ValueNotSet.
 class ObservingConditionsDevice : public AlpacaObservingConditions {
 private:
-    static uint8_t _n_devices;
-    static ObservingConditionsDevice* _device_array[4];
-    uint8_t _device_index;
-
     SensorManager& _sensors;
 
-    // Cached sensor readings (copied each update cycle)
-    float _temperature    = 0.0f;
-    float _humidity       = 0.0f;
-    float _pressure       = 0.0f;
-    float _dewpoint       = 0.0f;
-    float _skyTemperature = 0.0f;
-    float _cloudCover     = 0.0f;
-    float _turbulenceDb   = 0.0f;
-
-    // Not measured by this hardware -- always zero
-    float _skyBrightness  = 0.0f;
-    float _skyQuality     = 0.0f;
-    float _rainRate       = 0.0f;
-    float _windDir        = 0.0f;
-    float _windGust       = 0.0f;
-    float _windSpeed      = 0.0f;
-
-    float _avgPeriod      = 5.0f;   // seconds
-    int   _refreshPeriod  = 0;      // seconds
-    float _timeSinceLastUpdate = 0.0f;
+    enum Prop { P_Temperature, P_Humidity, P_Pressure, P_DewPoint, P_SkyTemperature, P_CloudCover, P_Unimplemented, P_Unknown };
+    static Prop propFromName(const char* name);
+    ISensor* sensorFor(Prop p) const;
+    float rawValue(Prop p) const;     // NaN when the sensor has no valid reading
+    // false -> a ValueNotSet response was sent
+    bool value(AsyncWebServerRequest* r, Prop p, double& out);
+    void getValue(AsyncWebServerRequest* r, Prop p);
+    void notImplemented(AsyncWebServerRequest* r, const char* what);
 
 public:
     ObservingConditionsDevice(SensorManager& sensors);
 
     bool begin();
 
-    // Copy current sensor readings -- call every measurement cycle
-    void update(SensorManager& sm);
-
-    // ASCOM Alpaca getters
-    void aGetAveragePeriod(AsyncWebServerRequest* request);
-    void aGetDewPoint(AsyncWebServerRequest* request);
-    void aGetHumidity(AsyncWebServerRequest* request);
-    void aGetPressure(AsyncWebServerRequest* request);
-    void aGetRainRate(AsyncWebServerRequest* request);
-    void aGetSkyBrightness(AsyncWebServerRequest* request);
-    void aGetSkyTemperature(AsyncWebServerRequest* request);
-    void aGetSkyQuality(AsyncWebServerRequest* request);
-    void aGetStarFwhm(AsyncWebServerRequest* request);
-    void aGetTemperature(AsyncWebServerRequest* request);
-    void aGetWindDirection(AsyncWebServerRequest* request);
-    void aGetWindGust(AsyncWebServerRequest* request);
-    void aGetWindSpeed(AsyncWebServerRequest* request);
-    void aGetSensorDescription(AsyncWebServerRequest* request);
-    void aGetTimeSinceLastUpdate(AsyncWebServerRequest* request);
-    void aGetCloudCover(AsyncWebServerRequest* request);
-
-    // ASCOM Alpaca setters
-    void aPutAveragePeriod(AsyncWebServerRequest* request);
-    void aPutRefresh(AsyncWebServerRequest* request);
+    void aGetAveragePeriod(AsyncWebServerRequest* request) override;
+    void aGetDewPoint(AsyncWebServerRequest* request) override;
+    void aGetHumidity(AsyncWebServerRequest* request) override;
+    void aGetPressure(AsyncWebServerRequest* request) override;
+    void aGetRainRate(AsyncWebServerRequest* request) override;
+    void aGetSkyBrightness(AsyncWebServerRequest* request) override;
+    void aGetSkyTemperature(AsyncWebServerRequest* request) override;
+    void aGetSkyQuality(AsyncWebServerRequest* request) override;
+    void aGetStarFwhm(AsyncWebServerRequest* request) override;
+    void aGetTemperature(AsyncWebServerRequest* request) override;
+    void aGetWindDirection(AsyncWebServerRequest* request) override;
+    void aGetWindGust(AsyncWebServerRequest* request) override;
+    void aGetWindSpeed(AsyncWebServerRequest* request) override;
+    void aGetSensorDescription(AsyncWebServerRequest* request) override;
+    void aGetTimeSinceLastUpdate(AsyncWebServerRequest* request) override;
+    void aGetCloudCover(AsyncWebServerRequest* request) override;
+    void aPutAveragePeriod(AsyncWebServerRequest* request) override;
+    void aPutRefresh(AsyncWebServerRequest* request) override;
+    void writeDeviceState(alpaca::StateList& list) override;
 
     // JSON serialization for /setup web page (compatible with jsonFormer)
-    void aReadJson(JsonObject& root);
-    void aWriteJson(JsonObject& root);
+    void aReadJson(JsonObject& root) override;
+    void aWriteJson(JsonObject& root) override;
 };

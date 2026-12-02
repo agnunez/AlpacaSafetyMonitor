@@ -1,8 +1,6 @@
 #pragma once
 #include "AlpacaDevice.h"
 
-#define ALPACA_DOME_INTERFACE_VERSION "3"
-
 class AlpacaDome : public AlpacaDevice
 {
     protected:
@@ -37,8 +35,10 @@ class AlpacaDome : public AlpacaDevice
         virtual void aPutFindHome(AsyncWebServerRequest *request) = 0;
         virtual void aPutSyncToAzimuth(AsyncWebServerRequest *request) = 0;
 
-        void aGetInterfaceVersion(AsyncWebServerRequest *request);
+        int interfaceVersion() const override { return 3; }
+        const char* setupTab() const override { return "tab-dome"; }
         AlpacaDome() { strcpy(_device_type, "dome"); }
     public:
-        void registerCallbacks();
+        const char* deviceTypeName() const override { return "Dome"; }
+        void registerCallbacks() override;
 };

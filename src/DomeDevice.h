@@ -5,10 +5,6 @@
 
 class DomeDevice : public AlpacaDome {
 private:
-    static uint8_t _n_devices;
-    static DomeDevice* _device_array[4];
-    uint8_t _device_index;
-
     DomeController& _ctrl;
 
 public:
@@ -48,10 +44,9 @@ public:
     void aPutSyncToAzimuth   (AsyncWebServerRequest *request) override;
 
     // Custom Actions for safety override
-    void aPutAction(AsyncWebServerRequest *request) override;
-
-    // Custom setup page
-    void _setSetupPage() override;
+    void supportedActions(std::vector<std::string>& out) const override;
+    void executeAction(AsyncWebServerRequest *request, const char* action, const char* parameters) override;
+    void writeDeviceState(alpaca::StateList& list) override;
 
     // jsonFormer integration
     void aReadJson(JsonObject& root) override;

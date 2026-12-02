@@ -35,8 +35,3 @@ void AlpacaDome::registerCallbacks()
     this->createCallBack(LHF(aPutFindHome),        HTTP_PUT, "findhome");
     this->createCallBack(LHF(aPutSyncToAzimuth),   HTTP_PUT, "synctoazimuth");
 }
-
-void AlpacaDome::aGetInterfaceVersion(AsyncWebServerRequest *request)
-{
-    _alpacaServer->respond(request, ALPACA_DOME_INTERFACE_VERSION);
-}

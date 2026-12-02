@@ -1,181 +1,183 @@
 #include "ObservingConditionsDevice.h"
 
-// Static array pattern -- keeps up to 4 device instances (matches original project convention)
-uint8_t ObservingConditionsDevice::_n_devices = 0;
-ObservingConditionsDevice* ObservingConditionsDevice::_device_array[4] = { nullptr, nullptr, nullptr, nullptr };
+using namespace alpaca;
 
-// ---------------------------------------------------------------------------
 ObservingConditionsDevice::ObservingConditionsDevice(SensorManager& sensors)
     : AlpacaObservingConditions()
     , _sensors(sensors)
 {
-    _device_index = _n_devices++;
+    strlcpy(_device_desc, "ASCOM Alpaca ObservingConditions (BME280 + MLX90614)", sizeof(_device_desc));
 }
 
-// ---------------------------------------------------------------------------
 bool ObservingConditionsDevice::begin()
 {
-    _device_array[_device_index] = this;
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Copy current sensor readings from SensorManager
-// ---------------------------------------------------------------------------
-void ObservingConditionsDevice::update(SensorManager& sm)
+ObservingConditionsDevice::Prop ObservingConditionsDevice::propFromName(const char* n)
 {
-    _temperature    = sm.temperature();
-    _humidity       = sm.humidity();
-    _pressure       = sm.pressure();
-    _dewpoint       = sm.dewpoint();
-    _skyTemperature = sm.skyTemperature();
-    _cloudCover     = sm.cloudCover();
-    _turbulenceDb   = sm.turbulenceDb();
-
-    _timeSinceLastUpdate = 0.0f;  // reset on each fresh reading
+    if (iequals(n, "Temperature"))    return P_Temperature;
+    if (iequals(n, "Humidity"))       return P_Humidity;
+    if (iequals(n, "Pressure"))       return P_Pressure;
+    if (iequals(n, "DewPoint"))       return P_DewPoint;
+    if (iequals(n, "SkyTemperature")) return P_SkyTemperature;
+    if (iequals(n, "CloudCover"))     return P_CloudCover;
+    static const char* const unimpl[] = { "RainRate", "SkyBrightness", "SkyQuality", "StarFWHM",
+                                          "WindDirection", "WindGust", "WindSpeed" };
+    for (size_t i = 0; i < sizeof(unimpl) / sizeof(unimpl[0]); i++)
+        if (iequals(n, unimpl[i])) return P_Unimplemented;
+    return P_Unknown;
 }
 
-// ---------------------------------------------------------------------------
-// ASCOM Alpaca getters
-// ---------------------------------------------------------------------------
-void ObservingConditionsDevice::aGetAveragePeriod(AsyncWebServerRequest* request)
+ISensor* ObservingConditionsDevice::sensorFor(Prop p) const
 {
-    _alpacaServer->respond(request, _avgPeriod);
-}
-
-void ObservingConditionsDevice::aGetDewPoint(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _dewpoint);
-}
-
-void ObservingConditionsDevice::aGetHumidity(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _humidity);
-}
-
-void ObservingConditionsDevice::aGetPressure(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _pressure);
-}
-
-void ObservingConditionsDevice::aGetRainRate(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _rainRate);
-}
-
-void ObservingConditionsDevice::aGetSkyBrightness(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _skyBrightness);
-}
-
-void ObservingConditionsDevice::aGetSkyTemperature(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _skyTemperature);
-}
-
-void ObservingConditionsDevice::aGetSkyQuality(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _skyQuality);
-}
-
-void ObservingConditionsDevice::aGetStarFwhm(AsyncWebServerRequest* request)
-{
-    // Repurposed as turbulence dB (same convention as original project)
-    _alpacaServer->respond(request, _turbulenceDb);
-}
-
-void ObservingConditionsDevice::aGetTemperature(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _temperature);
-}
-
-void ObservingConditionsDevice::aGetWindDirection(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _windDir);
-}
-
-void ObservingConditionsDevice::aGetWindGust(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _windGust);
-}
-
-void ObservingConditionsDevice::aGetWindSpeed(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _windSpeed);
-}
-
-void ObservingConditionsDevice::aGetCloudCover(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _cloudCover);
-}
-
-void ObservingConditionsDevice::aGetSensorDescription(AsyncWebServerRequest* request)
-{
-    // Build description string including sensor health status
-    char desc[128];
-    const char* bmeStatus  = _sensors.bme280()   ? healthToString(_sensors.bme280()->health())   : "N/A";
-    const char* mlxStatus  = _sensors.mlx90614()  ? healthToString(_sensors.mlx90614()->health()) : "N/A";
-    snprintf(desc, sizeof(desc), "ESP32 MLX90614 BME280 [BME280:%s MLX90614:%s]", bmeStatus, mlxStatus);
-    _alpacaServer->respond(request, desc);
-}
-
-void ObservingConditionsDevice::aGetTimeSinceLastUpdate(AsyncWebServerRequest* request)
-{
-    _alpacaServer->respond(request, _timeSinceLastUpdate);
-}
-
-// ---------------------------------------------------------------------------
-// ASCOM Alpaca setters
-// ---------------------------------------------------------------------------
-void ObservingConditionsDevice::aPutAveragePeriod(AsyncWebServerRequest* request)
-{
-    _alpacaServer->getParam(request, "averageperiod", _avgPeriod);
-    _alpacaServer->respond(request, nullptr);
-}
-
-void ObservingConditionsDevice::aPutRefresh(AsyncWebServerRequest* request)
-{
-    _alpacaServer->getParam(request, "refresh", _refreshPeriod);
-    _alpacaServer->respond(request, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// JSON read -- deserialize configuration from web UI
-// ---------------------------------------------------------------------------
-void ObservingConditionsDevice::aReadJson(JsonObject& root)
-{
-    AlpacaObservingConditions::aReadJson(root);
-
-    if (JsonObject obj_config = root[F("Configuration")]) {
-        _avgPeriod     = obj_config[F("Average_Period")]  | _avgPeriod;
-        _refreshPeriod = obj_config[F("Refresh_Period")]  | _refreshPeriod;
+    switch (p) {
+        case P_Temperature: case P_Humidity: case P_Pressure: case P_DewPoint:
+            return _sensors.bme280();
+        case P_SkyTemperature: case P_CloudCover:
+            return _sensors.mlx90614();
+        default:
+            return nullptr;
     }
 }
 
-// ---------------------------------------------------------------------------
-// JSON write -- serialize current config + state for the /setup web page
-// ---------------------------------------------------------------------------
+float ObservingConditionsDevice::rawValue(Prop p) const
+{
+    ISensor* s = sensorFor(p);
+    if (!s || !s->hasValidData()) return NAN;
+    switch (p) {
+        case P_Temperature:    return _sensors.temperature();
+        case P_Humidity:       return _sensors.humidity();
+        case P_Pressure:       return _sensors.pressure();
+        case P_DewPoint:       return _sensors.dewpoint();
+        case P_SkyTemperature: return _sensors.skyTemperature();
+        case P_CloudCover:     return _sensors.cloudCover();
+        default:               return NAN;
+    }
+}
+
+bool ObservingConditionsDevice::value(AsyncWebServerRequest* r, Prop p, double& out)
+{
+    float v = rawValue(p);
+    if (!isFinite(v)) {
+        _alpacaServer->respondError(r, ErrValueNotSet, "No valid reading available");
+        return false;
+    }
+    out = v;
+    return true;
+}
+
+void ObservingConditionsDevice::getValue(AsyncWebServerRequest* r, Prop p)
+{
+    double v;
+    if (value(r, p, v)) _alpacaServer->respondDouble(r, v);
+}
+
+void ObservingConditionsDevice::notImplemented(AsyncWebServerRequest* r, const char* what)
+{
+    std::string m = what;
+    m += " is not implemented";
+    _alpacaServer->respondError(r, ErrNotImplemented, m.c_str());
+}
+
+void ObservingConditionsDevice::aGetAveragePeriod(AsyncWebServerRequest* r)   { _alpacaServer->respondDouble(r, 0.0); }
+void ObservingConditionsDevice::aGetDewPoint(AsyncWebServerRequest* r)        { getValue(r, P_DewPoint); }
+void ObservingConditionsDevice::aGetHumidity(AsyncWebServerRequest* r)        { getValue(r, P_Humidity); }
+void ObservingConditionsDevice::aGetPressure(AsyncWebServerRequest* r)        { getValue(r, P_Pressure); }
+void ObservingConditionsDevice::aGetSkyTemperature(AsyncWebServerRequest* r)  { getValue(r, P_SkyTemperature); }
+void ObservingConditionsDevice::aGetTemperature(AsyncWebServerRequest* r)     { getValue(r, P_Temperature); }
+void ObservingConditionsDevice::aGetCloudCover(AsyncWebServerRequest* r)      { getValue(r, P_CloudCover); }
+void ObservingConditionsDevice::aGetRainRate(AsyncWebServerRequest* r)        { notImplemented(r, "RainRate"); }
+void ObservingConditionsDevice::aGetSkyBrightness(AsyncWebServerRequest* r)   { notImplemented(r, "SkyBrightness"); }
+void ObservingConditionsDevice::aGetSkyQuality(AsyncWebServerRequest* r)      { notImplemented(r, "SkyQuality"); }
+void ObservingConditionsDevice::aGetStarFwhm(AsyncWebServerRequest* r)        { notImplemented(r, "StarFWHM"); }
+void ObservingConditionsDevice::aGetWindDirection(AsyncWebServerRequest* r)   { notImplemented(r, "WindDirection"); }
+void ObservingConditionsDevice::aGetWindGust(AsyncWebServerRequest* r)        { notImplemented(r, "WindGust"); }
+void ObservingConditionsDevice::aGetWindSpeed(AsyncWebServerRequest* r)       { notImplemented(r, "WindSpeed"); }
+
+void ObservingConditionsDevice::aGetSensorDescription(AsyncWebServerRequest* r)
+{
+    std::string name;
+    if (!_alpacaServer->requireString(r, "SensorName", name)) return;
+    Prop p = propFromName(name.c_str());
+    if (p == P_Unknown) { _alpacaServer->respondError(r, ErrInvalidValue, "Unknown SensorName"); return; }
+    if (p == P_Unimplemented) { notImplemented(r, name.c_str()); return; }
+    ISensor* s = sensorFor(p);
+    std::string d = (p == P_SkyTemperature || p == P_CloudCover) ? "MLX90614" : "BME280";
+    if (s) { d += " sensor, health "; d += healthToString(s->health()); }
+    else   d += " sensor (not present)";
+    _alpacaServer->respondString(r, d.c_str());
+}
+
+void ObservingConditionsDevice::aGetTimeSinceLastUpdate(AsyncWebServerRequest* r)
+{
+    std::string name;
+    if (!_alpacaServer->requireString(r, "SensorName", name)) return;
+    uint32_t now = millis();
+    if (name.empty()) {                 // most recent update of any sensor
+        ISensor* list[2] = { _sensors.bme280(), _sensors.mlx90614() };
+        bool any = false;
+        uint32_t best = 0;
+        for (int i = 0; i < 2; i++) {
+            if (list[i] && list[i]->hasValidData()) {
+                uint32_t age = now - list[i]->lastSuccessMs();
+                if (!any || age < best) { best = age; any = true; }
+            }
+        }
+        if (!any) { _alpacaServer->respondError(r, ErrValueNotSet, "No valid reading available"); return; }
+        _alpacaServer->respondDouble(r, best / 1000.0);
+        return;
+    }
+    Prop p = propFromName(name.c_str());
+    if (p == P_Unknown) { _alpacaServer->respondError(r, ErrInvalidValue, "Unknown SensorName"); return; }
+    if (p == P_Unimplemented) { notImplemented(r, name.c_str()); return; }
+    ISensor* s = sensorFor(p);
+    if (!s || !s->hasValidData()) { _alpacaServer->respondError(r, ErrValueNotSet, "No valid reading available"); return; }
+    _alpacaServer->respondDouble(r, (uint32_t)(now - s->lastSuccessMs()) / 1000.0);
+}
+
+void ObservingConditionsDevice::aPutAveragePeriod(AsyncWebServerRequest* r)
+{
+    double v;
+    if (!_alpacaServer->requireDouble(r, "AveragePeriod", v)) return;
+    if (v != 0.0) { _alpacaServer->respondError(r, ErrInvalidValue, "Only an average period of 0 (instantaneous) is supported"); return; }
+    _alpacaServer->respondOk(r);
+}
+
+void ObservingConditionsDevice::aPutRefresh(AsyncWebServerRequest* r)
+{
+    // Optional member; sensors are polled on their own schedule
+    notImplemented(r, "Refresh");
+}
+
+void ObservingConditionsDevice::writeDeviceState(StateList& list)
+{
+    static const struct { const char* n; Prop p; } props[] = {
+        {"CloudCover", P_CloudCover}, {"DewPoint", P_DewPoint}, {"Humidity", P_Humidity},
+        {"Pressure", P_Pressure}, {"SkyTemperature", P_SkyTemperature}, {"Temperature", P_Temperature}
+    };
+    for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++)
+        list.addDouble(props[i].n, rawValue(props[i].p));    // NaN omitted
+}
+
+void ObservingConditionsDevice::aReadJson(JsonObject& root)
+{
+    AlpacaObservingConditions::aReadJson(root);
+}
+
 void ObservingConditionsDevice::aWriteJson(JsonObject& root)
 {
     AlpacaObservingConditions::aWriteJson(root);
 
-    // Configuration section
-    JsonObject obj_config = root.createNestedObject(F("Configuration"));
-    obj_config[F("Average_Period")]  = _avgPeriod;
-    obj_config[F("Refresh_Period")]  = _refreshPeriod;
-
-    // State section -- all read-only sensor values plus health status
+    // State section -- read-only live values (NaN -> null)
     JsonObject obj_state = root.createNestedObject(F("State"));
-    obj_state[F("#Ambient_Temperature")]  = _temperature;
-    obj_state[F("#Sky_Temperature")]      = _skyTemperature;
-    obj_state[F("#Humidity")]             = _humidity;
-    obj_state[F("#Pressure")]             = _pressure;
-    obj_state[F("#Dewpoint")]             = _dewpoint;
-    obj_state[F("#Cloud_Cover")]          = _cloudCover;
-    obj_state[F("#Turbulence_dB")]        = _turbulenceDb;
-    obj_state[F("#Sensor_Description")]   = "ESP32 MLX90614 BME280";
-
-    // Sensor health status strings
+    auto put = [&](const char* key, float v) { if (isnan(v)) obj_state[key] = nullptr; else obj_state[key] = v; };
+    put("#Ambient_Temperature", _sensors.temperature());
+    put("#Sky_Temperature",     _sensors.skyTemperature());
+    put("#Humidity",            _sensors.humidity());
+    put("#Pressure",            _sensors.pressure());
+    put("#Dewpoint",            _sensors.dewpoint());
+    put("#Cloud_Cover",         _sensors.cloudCover());
     obj_state[F("#BME280_Status")]   = _sensors.bme280()   ? healthToString(_sensors.bme280()->health())   : "N/A";
-    obj_state[F("#MLX90614_Status")] = _sensors.mlx90614()  ? healthToString(_sensors.mlx90614()->health()) : "N/A";
+    obj_state[F("#MLX90614_Status")] = _sensors.mlx90614() ? healthToString(_sensors.mlx90614()->health()) : "N/A";
 }

@@ -764,6 +764,11 @@ var AlpacaApp = (function () {
         initDeviceButtons();
         $("#api-key-local").val(getApiKey());
         $("#dome-driver").on("change", domeSections);
+
+        // /setup#tab-xyz (target of the ASCOM /setup/v1/{type}/{n}/setup redirect)
+        if (/^#tab-[a-z]+$/.test(location.hash)) {
+            $('#main-tabs a[href="' + location.hash + '"]').tab("show");
+        }
     }
 
     $(document).ready(init);

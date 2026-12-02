@@ -491,7 +491,6 @@ void loop()
 
         // Update ASCOM devices
         safetyMonitor.updateSafetyState(safe);
-        observingConditions.update(sensorManager);
 
         // MQTT notifications on state change
         if (safe != previousSafe) {

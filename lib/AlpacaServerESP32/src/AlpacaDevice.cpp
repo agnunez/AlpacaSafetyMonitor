@@ -1,33 +1,46 @@
 #include "AlpacaDevice.h"
+#include "version.h"
+#include <time.h>
 
 #define DEBUGSTREAM if(_alpacaServer->debug) _alpacaServer->debugstream
 
-void AlpacaDevice::createCallBack(ArRequestHandlerFunction fn, WebRequestMethodComposite type, const char command[], bool devicemethod)
+using namespace alpaca;
+
+void AlpacaDevice::createCallBack(ArRequestHandlerFunction fn, WebRequestMethodComposite type, const char command[], bool requiresConnection)
 {
-    char url[64];
+    char url[96];
     snprintf(url, sizeof(url), ALPACA_DEVICE_COMMAND, _device_type, _device_number, command);
     DEBUGSTREAM->print("# Register handler for \"");
     DEBUGSTREAM->print(url);
-    DEBUGSTREAM->print("\" to ");
-    DEBUGSTREAM->println(command);
+    DEBUGSTREAM->println("\"");
 
-    _alpacaServer->getServerTCP()->on(url, type, fn);
-
-    if(devicemethod) {
-        int len = strlen(_supported_actions);
-        _supported_actions[len-1] = '\0';
-        if (len > 2)
-            strcat(_supported_actions, ", \"");
-        else
-            strcat(_supported_actions, "\"");
-        strcat(_supported_actions, command);
-        strcat(_supported_actions, "\"]");
+    if (requiresConnection) {
+        _alpacaServer->getServerTCP()->on(url, type, [this, fn](AsyncWebServerRequest *request) {
+            if (!requireConnected(request)) return;
+            fn(request);
+        });
+    } else {
+        _alpacaServer->getServerTCP()->on(url, type, fn);
     }
+}
+
+bool AlpacaDevice::requireConnected(AsyncWebServerRequest *request)
+{
+    if (_connected) return true;
+    _alpacaServer->respondError(request, ErrNotConnected, "Device is not connected");
+    return false;
+}
+
+void AlpacaDevice::addTimeStamp(StateList& list)
+{
+    time_t now = time(nullptr);
+    if (now > 1700000000)            // wall clock has been set (NTP); otherwise omit
+        list.addTimeStamp((int64_t)now);
 }
 
 void AlpacaDevice::_setSetupPage()
 {
-    char url[64];
+    char url[96];
     snprintf(url, sizeof(url), ALPACA_DEVICE_COMMAND, _device_type, _device_number, "jsondata");
     this->createCallBack(LHF(_getJsondata), HTTP_GET, "jsondata", false);
     AsyncCallbackJsonWebHandler* jsonhandler = new AsyncCallbackJsonWebHandler(url, [this](AsyncWebServerRequest *request, JsonVariant& json) {
@@ -38,80 +51,128 @@ void AlpacaDevice::_setSetupPage()
     });
     _alpacaServer->getServerTCP()->addHandler(jsonhandler);
 
-    DEBUGSTREAM->print("# Register handler for \"");
-    DEBUGSTREAM->print(_device_url);
-    DEBUGSTREAM->print("\" to ");
-    DEBUGSTREAM->println(F("/www/setup.html"));
-    _alpacaServer->getServerTCP()->serveStatic(_device_url, SPIFFS, "/www/setup.html");
+    // ASCOM device setup URL: /setup/v1/{type}/{n}/setup -> the existing web UI
+    _alpacaServer->getServerTCP()->on(_device_url, HTTP_GET, [this](AsyncWebServerRequest *request) {
+        String target = String("/setup#") + setupTab();
+        request->redirect(target);
+    });
 }
 
 void AlpacaDevice::registerCallbacks()
 {
-    this->createCallBack(LHF(aPutAction), HTTP_PUT, "action", false);
-    this->createCallBack(LHF(aPutCommandBlind), HTTP_PUT, "commandblind", false);
-    this->createCallBack(LHF(aPutCommandBool), HTTP_PUT, "commandbool", false);
-    this->createCallBack(LHF(aPutCommandString), HTTP_PUT, "commandstring", false);
+    // Always available (also while disconnected)
     this->createCallBack(LHF(aGetConnected), HTTP_GET, "connected", false);
     this->createCallBack(LHF(aPutConnected), HTTP_PUT, "connected", false);
+    this->createCallBack(LHF(aPutConnect), HTTP_PUT, "connect", false);
+    this->createCallBack(LHF(aPutDisconnect), HTTP_PUT, "disconnect", false);
+    this->createCallBack(LHF(aGetConnecting), HTTP_GET, "connecting", false);
     this->createCallBack(LHF(aGetDescription), HTTP_GET, "description", false);
     this->createCallBack(LHF(aGetDriverInfo), HTTP_GET, "driverinfo", false);
     this->createCallBack(LHF(aGetDriverVersion), HTTP_GET, "driverversion", false);
     this->createCallBack(LHF(aGetInterfaceVersion), HTTP_GET, "interfaceversion", false);
     this->createCallBack(LHF(aGetName), HTTP_GET, "name", false);
     this->createCallBack(LHF(aGetSupportedActions), HTTP_GET, "supportedactions", false);
+    this->createCallBack(LHF(aPutCommandNotImplemented), HTTP_PUT, "commandblind", false);
+    this->createCallBack(LHF(aPutCommandNotImplemented), HTTP_PUT, "commandbool", false);
+    this->createCallBack(LHF(aPutCommandNotImplemented), HTTP_PUT, "commandstring", false);
+    // Need a connection
+    this->createCallBack(LHF(aPutAction), HTTP_PUT, "action");
+    this->createCallBack(LHF(aGetDeviceState), HTTP_GET, "devicestate");
     _setSetupPage();
 }
 
 void AlpacaDevice::setDeviceNumber(int8_t device_number) {
     _device_number = device_number;
-    snprintf(_device_url, sizeof(_device_url), ALPACA_DEVICE_COMMAND, _device_type, _device_number, "setup");
-    snprintf(_device_name, sizeof(_device_name), ALPACA_DEFAULT_NAME, _device_type, _device_number);
-    snprintf(_device_uid, sizeof(_device_uid), ALPACA_UNIQUE_NAME, _device_type, _alpacaServer->getUID(), _device_number);
+    snprintf(_device_url, sizeof(_device_url), ALPACA_SETUP_COMMAND, _device_type, _device_number);
+    // Name and UID are only defaulted when the device did not set / restore them itself
+    if (_device_name[0] == '\0')
+        snprintf(_device_name, sizeof(_device_name), "AlpacaESP32 %s", deviceTypeName());
+    if (_device_uid[0] == '\0') {
+        // deterministic: stable across reboots and settings imports, unique per unit / type / number
+        char seed[96];
+        snprintf(seed, sizeof(seed), "%s#%s#%d", _device_type, _alpacaServer->getUID(), _device_number);
+        strlcpy(_device_uid, makeUuid(seed).c_str(), sizeof(_device_uid));
+    }
 }
 
 void AlpacaDevice::aPutAction(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, nullptr, NotImplemented);
+    std::string action, params;
+    if (!_alpacaServer->requireString(request, "Action", action)) return;
+    _alpacaServer->getString(request, "Parameters", params);     // optional
+    std::vector<std::string> supported;
+    supportedActions(supported);
+    for (size_t i = 0; i < supported.size(); i++) {
+        if (iequals(supported[i].c_str(), action.c_str())) {
+            executeAction(request, supported[i].c_str(), params.c_str());
+            return;
+        }
+    }
+    _alpacaServer->respondError(request, ErrActionNotImplemented, "Action not implemented");
 }
-void AlpacaDevice::aPutCommandBlind(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, nullptr, NotImplemented);
+
+void AlpacaDevice::executeAction(AsyncWebServerRequest *request, const char*, const char*) {
+    _alpacaServer->respondError(request, ErrActionNotImplemented, "Action not implemented");
 }
-void AlpacaDevice::aPutCommandBool(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, nullptr, NotImplemented);
-}
-void AlpacaDevice::aPutCommandString(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, nullptr, NotImplemented);
+
+void AlpacaDevice::aPutCommandNotImplemented(AsyncWebServerRequest *request) {
+    _alpacaServer->respondError(request, ErrNotImplemented, "Command methods are not implemented");
 }
 void AlpacaDevice::aGetConnected(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, (_isconnected ? "true" : "false"));
+    _alpacaServer->respondBool(request, _connected);
 }
 void AlpacaDevice::aPutConnected(AsyncWebServerRequest *request) {
-    _isconnected = !_isconnected;
-    _alpacaServer->respond(request, (_isconnected ? "true" : "false"));
+    bool v;
+    if (!_alpacaServer->requireBool(request, "Connected", v)) return;
+    _connected = v;
+    _alpacaServer->respondOk(request);
+}
+void AlpacaDevice::aPutConnect(AsyncWebServerRequest *request) {
+    _connected = true;                  // synchronous
+    _alpacaServer->respondOk(request);
+}
+void AlpacaDevice::aPutDisconnect(AsyncWebServerRequest *request) {
+    _connected = false;
+    _alpacaServer->respondOk(request);
+}
+void AlpacaDevice::aGetConnecting(AsyncWebServerRequest *request) {
+    _alpacaServer->respondBool(request, false);
+}
+void AlpacaDevice::aGetDeviceState(AsyncWebServerRequest *request) {
+    StateList list;
+    writeDeviceState(list);
+    addTimeStamp(list);
+    _alpacaServer->respondRaw(request, list.json());
 }
 void AlpacaDevice::aGetDescription(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, _device_desc);
+    _alpacaServer->respondString(request, _device_desc);
 }
 void AlpacaDevice::aGetDriverInfo(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, ALPACA_DRIVER_INFO);
+    _alpacaServer->respondString(request, ALPACA_DRIVER_INFO);
 }
 void AlpacaDevice::aGetDriverVersion(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, ALPACA_DRIVER_VER);
+    _alpacaServer->respondString(request, FW_VERSION);
+}
+void AlpacaDevice::aGetInterfaceVersion(AsyncWebServerRequest *request) {
+    _alpacaServer->respondInt(request, interfaceVersion());
 }
 void AlpacaDevice::aGetName(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, getDeviceName());
+    _alpacaServer->respondString(request, getDeviceName());
 }
 void AlpacaDevice::aGetSupportedActions(AsyncWebServerRequest *request) {
-    _alpacaServer->respond(request, _supported_actions);
+    std::vector<std::string> actions;
+    supportedActions(actions);
+    _alpacaServer->respondStringArray(request, actions);
 }
 
 void AlpacaDevice::aReadJson(JsonObject &root)
 {
     const char* name = root[F("General")][F("Name")];
-    if(name)
+    if(name && *name)
         strlcpy(_device_name, name, sizeof(_device_name));
     const char* desc = root[F("General")][F("Description")];
     if(desc)
         strlcpy(_device_desc, desc, sizeof(_device_desc));
+    // UID is never read: the identity of the unit cannot be overwritten by an import
 }
 
 void AlpacaDevice::aWriteJson(JsonObject &root)
@@ -119,12 +180,12 @@ void AlpacaDevice::aWriteJson(JsonObject &root)
     JsonObject obj_general = root.createNestedObject(F("General"));
     obj_general[F("Name")] = getDeviceName();
     obj_general[F("Description")] = _device_desc;
-    obj_general[F("UID")] = _device_uid;
+    obj_general[F("#UID")] = _device_uid;
 }
 
 void AlpacaDevice::_getJsondata(AsyncWebServerRequest *request)
 {
-    DynamicJsonDocument doc(1024);
+    DynamicJsonDocument doc(2048);
     JsonObject root = doc.to<JsonObject>();
     aWriteJson(root);
     String ser_json;

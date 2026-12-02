@@ -1,22 +1,17 @@
 #include "SafetyMonitorDevice.h"
 
-// Static array pattern -- keeps up to 4 device instances (matches original project convention)
-uint8_t SafetyMonitorDevice::_n_devices = 0;
-SafetyMonitorDevice* SafetyMonitorDevice::_device_array[4] = { nullptr, nullptr, nullptr, nullptr };
-
 // ---------------------------------------------------------------------------
 SafetyMonitorDevice::SafetyMonitorDevice(SafetyEngine& engine, DomeController& dome)
     : AlpacaSafetyMonitor()
     , _engine(engine)
     , _dome(dome)
 {
-    _device_index = _n_devices++;
+    strlcpy(_device_desc, "ASCOM Alpaca SafetyMonitor (weighted multi-sensor safety evaluation)", sizeof(_device_desc));
 }
 
 // ---------------------------------------------------------------------------
 bool SafetyMonitorDevice::begin()
 {
-    _device_array[_device_index] = this;
     return true;
 }
 
@@ -35,7 +30,12 @@ void SafetyMonitorDevice::updateSafetyState(bool safe)
 // ---------------------------------------------------------------------------
 void SafetyMonitorDevice::aGetIsSafe(AsyncWebServerRequest* request)
 {
-    _alpacaServer->respond(request, _dome.isSafeEffective());
+    _alpacaServer->respondBool(request, _dome.isSafeEffective());
+}
+
+void SafetyMonitorDevice::writeDeviceState(alpaca::StateList& list)
+{
+    list.addBool("IsSafe", _dome.isSafeEffective());
 }
 
 // ---------------------------------------------------------------------------

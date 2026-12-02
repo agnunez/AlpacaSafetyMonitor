@@ -28,7 +28,7 @@ bool apiAuthorized(AsyncWebServerRequest* request)
     if (keyLen == 0) return true;
 
     // Header (case-insensitive name lookup is done by the library)
-    AsyncWebHeader* h = request->getHeader("X-Api-Key");
+    const AsyncWebHeader* h = request->getHeader("X-Api-Key");
     if (h) {
         const String& v = h->value();
         if (constTimeEquals(v.c_str(), v.length(), key, keyLen)) return true;
@@ -37,7 +37,7 @@ bool apiAuthorized(AsyncWebServerRequest* request)
     // Query / form parameter "apikey" (name compared case-insensitively)
     int n = request->params();
     for (int i = 0; i < n; i++) {
-        AsyncWebParameter* p = request->getParam(i);
+        const AsyncWebParameter* p = request->getParam(i);
         if (p && p->name().equalsIgnoreCase("apikey")) {
             const String& v = p->value();
             if (constTimeEquals(v.c_str(), v.length(), key, keyLen)) return true;
