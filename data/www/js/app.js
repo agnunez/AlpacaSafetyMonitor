@@ -90,6 +90,14 @@ var AlpacaApp = (function () {
         return $.ajax(opts);
     }
 
+    // HTML-escape any server supplied string before it is concatenated into markup
+    function esc(v) {
+        return String(v === undefined || v === null ? "" : v).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+
+    // Static (developer written) markup only; use showAlertText for anything from the device
     function showAlert(sel, msg, cls) {
         cls = cls || "info";
         $(sel).html('<div class="alert alert-' + cls + ' py-1 small">' + msg + '</div>');
@@ -104,12 +112,12 @@ var AlpacaApp = (function () {
 
     function badge(ok, label) {
         var cls = ok ? "badge-success" : "badge-danger";
-        return '<span class="badge ' + cls + '">' + label + '</span>';
+        return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
     }
 
     function healthBadge(h) {
         var map = { OK: "badge-success", DEGRADED: "badge-warning", FAILED: "badge-danger" };
-        return '<span class="badge ' + (map[h] || "badge-secondary") + '">' + h + '</span>';
+        return '<span class="badge ' + (map[h] || "badge-secondary") + '">' + esc(h) + '</span>';
     }
 
     /* ── STATUS TAB ──────────────────────────────────────────── */
@@ -143,15 +151,20 @@ var AlpacaApp = (function () {
         });
 
         // Safety state – read from Alpaca safety monitor endpoint
-        api("GET", "/api/safety/state").done(function (d) {
+        $.when(api("GET", "/api/safety/state"), api("GET", "/api/dome")).done(function (rs, rd) {
+            var d = rs[0], dm = rd[0] || {};
+            var eff = dm.effective_safety;          // what Alpaca IsSafe and MQTT report
             var html = '<table class="table table-sm table-bordered">';
-            html += '<tr><td><strong>Safe</strong></td><td>' + badge(d.safe, d.safe ? "SAFE" : "UNSAFE") + '</td></tr>';
-            html += '<tr><td><strong>State</strong></td><td>' + (d.state || "—") + '</td></tr>';
+            html += '<tr><td><strong>Effective safety</strong></td><td>' +
+                badge(eff === "safe", eff === "safe" ? "SAFE" : (eff === "unknown" ? "UNKNOWN" : "UNSAFE")) + '</td></tr>';
+            html += '<tr><td><strong>Verdict</strong></td><td>' + badge(!!d.is_safe, d.is_safe ? "SAFE" : "UNSAFE") +
+                ' <small>' + esc(d.verdict || "") + '</small></td></tr>';
+            html += '<tr><td><strong>State</strong></td><td>' + esc(d.state || "—") + '</td></tr>';
             if (d.metrics) {
                 $.each(d.metrics, function (name, m) {
-                    html += '<tr><td>' + name + '</td><td>' +
+                    html += '<tr><td>' + esc(name) + '</td><td>' +
                         badge(m.safe, m.safe ? "safe" : "unsafe") +
-                        ' <small>val=' + (m.value !== undefined ? m.value.toFixed(2) : "N/A") + '</small></td></tr>';
+                        ' <small>val=' + (typeof m.value === "number" ? m.value.toFixed(2) : "N/A") + '</small></td></tr>';
                 });
             }
             html += '</table>';
@@ -166,10 +179,10 @@ var AlpacaApp = (function () {
     function loadWifiStatus() {
         api("GET", "/api/wifi/status").done(function (d) {
             var html = '<table class="table table-sm table-bordered">';
-            html += '<tr><td>Mode</td><td>' + (d.state || "?") + '</td></tr>';
-            html += '<tr><td>SSID</td><td>' + (d.ssid || "—") + '</td></tr>';
-            html += '<tr><td>IP</td><td>' + (d.ip || "—") + '</td></tr>';
-            html += '<tr><td>RSSI</td><td>' + (d.rssi !== undefined ? d.rssi + " dBm" : "—") + '</td></tr>';
+            html += '<tr><td>Mode</td><td>' + esc(d.state || "?") + '</td></tr>';
+            html += '<tr><td>SSID</td><td>' + esc(d.ssid || "—") + '</td></tr>';
+            html += '<tr><td>IP</td><td>' + esc(d.ip || "—") + '</td></tr>';
+            html += '<tr><td>RSSI</td><td>' + (d.rssi !== undefined ? esc(d.rssi) + " dBm" : "—") + '</td></tr>';
             html += '</table>';
             $("#wifi-status").html(html);
         });
@@ -290,33 +303,36 @@ var AlpacaApp = (function () {
 
     /* ── DEVICES TAB (Alpaca jsonFormer) ─────────────────────── */
 
+    // Characters allowed in element ids / selectors (device type and number come from the device)
+    function devKey(v) { return String(v).replace(/[^A-Za-z0-9_-]/g, ""); }
+
     function loadDevices() {
         api("GET", "/management/v1/configureddevices").done(function (d) {
             var devices = d.Value || [];
             var links = "";
             var firstId = null;
             $.each(devices, function (i, dev) {
-                var id = "dev-" + dev.DeviceType + "-" + dev.DeviceNumber;
+                var id = "dev-" + devKey(dev.DeviceType) + "-" + devKey(dev.DeviceNumber);
                 if (i === 0) firstId = id;
                 links += '<li class="nav-item"><a class="nav-link' + (i === 0 ? " active" : "") +
                     '" data-toggle="tab" href="#' + id + '">' +
-                    dev.DeviceName + ' (' + dev.DeviceType + ')' + '</a></li>';
+                    esc(dev.DeviceName) + ' (' + esc(dev.DeviceType) + ')' + '</a></li>';
             });
             $("#device-links").html(links);
 
             var forms = "";
             $.each(devices, function (i, dev) {
-                var id = "dev-" + dev.DeviceType + "-" + dev.DeviceNumber;
+                var id = "dev-" + devKey(dev.DeviceType) + "-" + devKey(dev.DeviceNumber);
                 forms += '<div class="tab-pane fade' + (i === 0 ? " show active" : "") +
-                    '" id="' + id + '" data-device-type="' + dev.DeviceType +
-                    '" data-device-number="' + dev.DeviceNumber + '">';
+                    '" id="' + id + '" data-device-type="' + esc(dev.DeviceType) +
+                    '" data-device-number="' + esc(dev.DeviceNumber) + '">';
                 forms += '<div class="jf-container"></div></div>';
             });
             $("#device-form-container").html(forms);
 
             // Load each device's jsonFormer form
             $.each(devices, function (i, dev) {
-                var id = "dev-" + dev.DeviceType + "-" + dev.DeviceNumber;
+                var id = "dev-" + devKey(dev.DeviceType) + "-" + devKey(dev.DeviceNumber);
                 var url = "/api/v1/" + dev.DeviceType.toLowerCase() + "/" +
                     dev.DeviceNumber + "/jsondata";
                 api("GET", url).done(function (schema) {
@@ -354,6 +370,8 @@ var AlpacaApp = (function () {
     function loadHardware() {
         api("GET", "/api/hardware").done(function (d) {
             $("#hw-hostname").val(d.hostname || "");
+            $("#hw-ntp").val(d.ntp_server || "");
+            $("#hw-time-synced").text(d.time_synced ? "synchronised" : "not synchronised");
             $("#hw-sda").val(d.i2c_sda);
             $("#hw-scl").val(d.i2c_scl);
             $("#hw-bme-addr").val(d.bme280_addr ? "0x" + d.bme280_addr.toString(16).toUpperCase() : "");
@@ -376,6 +394,7 @@ var AlpacaApp = (function () {
     function saveHardware() {
         var data = {
             hostname: $("#hw-hostname").val().trim(),
+            ntp_server: $("#hw-ntp").val().trim(),
             i2c_sda: parseInt($("#hw-sda").val(), 10),
             i2c_scl: parseInt($("#hw-scl").val(), 10),
             bme280_addr: parseInt($("#hw-bme-addr").val(), 16),
@@ -398,7 +417,7 @@ var AlpacaApp = (function () {
             if (clearKey) { storeApiKey(""); $("#api-key-local").val(""); }
             else if (newKey) { storeApiKey(newKey); $("#api-key-local").val(newKey); }
             showAlertText("#hw-form", (r && r.reboot_required)
-                ? "Hardware settings saved. Reboot required for hostname / sensor changes."
+                ? "Hardware settings saved. Reboot required for hostname / TSL2591 changes."
                 : "Hardware settings saved.", (r && r.reboot_required) ? "warning" : "success");
             loadHardware();
             loadBanner();
@@ -418,7 +437,7 @@ var AlpacaApp = (function () {
             $.each(metrics, function (i, key) {
                 var t = d[key] || {};
                 html += '<div class="card mb-2"><div class="card-body py-2">';
-                html += '<h6>' + (labels[key] || key) + '</h6>';
+                html += '<h6>' + esc(labels[key] || key) + '</h6>';
                 html += '<div class="form-group row mb-1">';
                 html += '<label class="col-sm-4 col-form-label col-form-label-sm">Enabled</label>';
                 html += '<div class="col-sm-8"><div class="custom-control custom-switch mt-1">';
@@ -458,7 +477,7 @@ var AlpacaApp = (function () {
         return '<div class="form-group row mb-1">' +
             '<label class="col-sm-4 col-form-label col-form-label-sm">' + label + '</label>' +
             '<div class="col-sm-8"><input type="number" step="any" class="form-control form-control-sm" id="' +
-            id + '" value="' + (val !== undefined ? val : "") + '"></div></div>';
+            id + '" value="' + esc(val !== undefined ? val : "") + '"></div></div>';
     }
 
     function saveSafety() {
@@ -496,7 +515,6 @@ var AlpacaApp = (function () {
     /* ── DOME TAB ────────────────────────────────────────────── */
 
     var _domePollTimer = null;
-    var _domeTxn = 1;
 
     function domeSections() {
         var t = parseInt($("#dome-driver").val(), 10);
@@ -553,6 +571,7 @@ var AlpacaApp = (function () {
         var s = (typeof d.shutter_status === "number") ? d.shutter_status : -1;
         var name = (s >= 0 && s <= 4) ? names[s] : (d.shutter_name || "Unknown");
         $("#dome-state").text(name);
+        $("#dome-clear-error").toggle(s === 4);
         $("#dome-reason").text(d.shutter_reason || "");
         $("#dome-drvname").text(d.driver_name || "");
         var faults = ["none", "overcurrent", "sense saturated", "unconfigured"];
@@ -624,49 +643,23 @@ var AlpacaApp = (function () {
         });
     }
 
-    function _domeAlpacaPut(action) {
-        var fd = new URLSearchParams();
-        fd.append("ClientID", "1");
-        fd.append("ClientTransactionID", String(_domeTxn++));
-        return $.ajax({
-            url: "/api/v1/dome/0/" + action,
-            method: "PUT",
-            data: fd.toString(),
-            contentType: "application/x-www-form-urlencoded",
-            timeout: 10000
+    // Roof commands over the authenticated REST routes (same pre-check / queue as Alpaca).
+    // The JSON answer {"success","result","error"} is shown as plain text.
+    function domeCommand(route, okText, cls) {
+        api("POST", "/api/dome/" + route).done(function (r) {
+            showAlertText("#dome-form", okText + (r && r.result ? " (" + r.result + ")" : ""), cls);
+            refreshDomeStatus();
+        }).fail(function (xhr) {
+            showAlertText("#dome-form", errText(xhr, "Command failed") +
+                (xhr.responseJSON && xhr.responseJSON.result ? " (" + xhr.responseJSON.result + ")" : ""), "warning");
+            refreshDomeStatus();
         });
     }
 
-    function domeOpen() {
-        _domeAlpacaPut("openshutter").done(function (r) {
-            if (r && r.ErrorNumber) {
-                showAlert("#dome-form", "Open rejected: " + (r.ErrorMessage || "error"), "warning");
-            } else {
-                showAlert("#dome-form", "Open command sent", "success");
-            }
-            refreshDomeStatus();
-        }).fail(function () {
-            showAlert("#dome-form", "Open command failed", "danger");
-        });
-    }
-
-    function domeClose() {
-        _domeAlpacaPut("closeshutter").done(function () {
-            showAlert("#dome-form", "Close command sent", "success");
-            refreshDomeStatus();
-        }).fail(function () {
-            showAlert("#dome-form", "Close command failed", "danger");
-        });
-    }
-
-    function domeAbort() {
-        _domeAlpacaPut("abortslew").done(function () {
-            showAlert("#dome-form", "Abort sent", "warning");
-            refreshDomeStatus();
-        }).fail(function () {
-            showAlert("#dome-form", "Abort failed", "danger");
-        });
-    }
+    function domeOpen()  { domeCommand("open",  "Open command sent", "success"); }
+    function domeClose() { domeCommand("close", "Close command sent", "success"); }
+    function domeAbort() { domeCommand("abort", "Abort sent", "warning"); }
+    function domeClearError() { domeCommand("clear_error", "Error cleared", "success"); }
 
     function startDomePoll() {
         stopDomePoll();
@@ -905,6 +898,7 @@ var AlpacaApp = (function () {
         domeOpen: domeOpen,
         domeClose: domeClose,
         domeAbort: domeAbort,
+        domeClearError: domeClearError,
         refreshDomeStatus: refreshDomeStatus,
         loadMqtt: loadMqtt,
         saveMqtt: saveMqtt,

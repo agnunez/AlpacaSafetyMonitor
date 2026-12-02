@@ -400,7 +400,7 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
             ? WiFi.softAPIP().toString()
             : WiFi.localIP().toString();
         doc["rssi"] = WiFi.RSSI();
-        doc["hostname"] = _settings.hardware().hostname;
+        doc["hostname"] = String(_settings.snapshot().hardware.hostname);   // copy: consistent, no dangling pointer
 
         String output;
         serializeJson(doc, output);

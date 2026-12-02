@@ -57,10 +57,10 @@ void SafetyMonitorDevice::aWriteJson(JsonObject& root)
 
     // State section -- read-only live values (keys prefixed with # are read-only by jsonFormer convention)
     JsonObject obj_state = root.createNestedObject(F("State"));
-    obj_state[F("#Ambient_Temperature")]  = _engine._sensors.valueOrNan(sensorcore::Measurement::Temperature);
-    obj_state[F("#Sky_Temperature")]      = _engine._sensors.valueOrNan(sensorcore::Measurement::SkyTemperature);
-    obj_state[F("#Humidity")]             = _engine._sensors.valueOrNan(sensorcore::Measurement::Humidity);
-    obj_state[F("#Pressure")]             = _engine._sensors.valueOrNan(sensorcore::Measurement::Pressure);
+    obj_state[F("#Ambient_Temperature")]  = _engine.sensors().valueOrNan(sensorcore::Measurement::Temperature);
+    obj_state[F("#Sky_Temperature")]      = _engine.sensors().valueOrNan(sensorcore::Measurement::SkyTemperature);
+    obj_state[F("#Humidity")]             = _engine.sensors().valueOrNan(sensorcore::Measurement::Humidity);
+    obj_state[F("#Pressure")]             = _engine.sensors().valueOrNan(sensorcore::Measurement::Pressure);
     obj_state[F("#Time_to_Open")]         = _engine.timeToOpen();
     obj_state[F("#Time_to_Close")]        = _engine.timeToClose();
     obj_state[F("#Safety_Monitor_Status")] = _dome.isSafeEffective();

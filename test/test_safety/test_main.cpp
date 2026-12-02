@@ -156,6 +156,123 @@ void test_trend_wraparound_and_flat()
     TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, trendRatePerMin(v, t, 3));
 }
 
+// ---- Transition delays --------------------------------------------------
+static TransitionInput TI(bool safe, bool noData, float dt, float dOpen, float dClose)
+{
+    TransitionInput i; i.instantSafe = safe; i.noData = noData; i.deltaS = dt;
+    i.delayToOpenS = dOpen; i.delayToCloseS = dClose;
+    return i;
+}
+static TransitionTracker safeTracker()
+{
+    TransitionTracker t;
+    t.step(TI(true, false, 1, 1200, 30));   // first evaluation with data initialises directly
+    return t;
+}
+
+void test_aggregate_nodata_flag()
+{
+    MetricInput vetoInvalid[2] = { M(true,true,1,false,false), M(true,false,1,true,true) };
+    TEST_ASSERT_TRUE(aggregate(vetoInvalid, 2).noData);
+    MetricInput vetoUnsafe[2] = { M(true,true,1,false,true), M(true,false,1,true,true) };
+    AggregateResult r = aggregate(vetoUnsafe, 2);
+    TEST_ASSERT_TRUE(r.vetoTripped);
+    TEST_ASSERT_FALSE(r.noData);                       // valid but unsafe veto: follows the delay
+    MetricInput weightedInvalid[2] = { M(true,true,1,true,true), M(true,false,1,false,false) };
+    TEST_ASSERT_FALSE(aggregate(weightedInvalid, 2).noData);   // non-veto invalid: not "lost"
+    MetricInput none[1] = { M(false,false,1,true,true) };
+    TEST_ASSERT_TRUE(aggregate(none, 1).noData);
+    MetricInput allInvalid[2] = { M(true,false,1,false,false), M(true,false,1,false,false) };
+    TEST_ASSERT_TRUE(aggregate(allInvalid, 2).noData);
+}
+
+void test_first_valid_evaluation_skips_open_delay()
+{
+    TransitionTracker t;
+    t.step(TI(false, true, 3, 1200, 30));              // no data yet: stays Unsafe, not initialised
+    TEST_ASSERT_TRUE(t.state == TransitionState::Unsafe);
+    TEST_ASSERT_FALSE(t.initialized);
+    t.step(TI(true, false, 3, 1200, 30));              // first data, safe: SAFE at once
+    TEST_ASSERT_TRUE(t.state == TransitionState::Safe);
+    TEST_ASSERT_TRUE(t.reportsSafe());
+    TransitionTracker u;
+    u.step(TI(false, false, 3, 1200, 30));             // first data, unsafe: Unsafe, no grace
+    TEST_ASSERT_TRUE(u.state == TransitionState::Unsafe);
+    u.step(TI(true, false, 3, 1200, 30));              // later transition uses the open delay
+    TEST_ASSERT_TRUE(u.state == TransitionState::TransitioningToSafe);
+}
+
+void test_close_delay_blip_stays_safe()
+{
+    TransitionTracker t = safeTracker();
+    TEST_ASSERT_TRUE(t.state == TransitionState::Safe);
+    t.step(TI(false, false, 3, 0, 30));                // unsafe blip starts the grace period
+    TEST_ASSERT_TRUE(t.state == TransitionState::TransitioningToUnsafe);
+    TEST_ASSERT_TRUE(t.reportsSafe());
+    t.step(TI(false, false, 10, 0, 30));               // 10 s < 30 s
+    TEST_ASSERT_TRUE(t.reportsSafe());
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f, t.timeToCloseS);
+    t.step(TI(true, false, 3, 0, 30));                 // back to safe: cancelled
+    TEST_ASSERT_TRUE(t.state == TransitionState::Safe);
+    TEST_ASSERT_TRUE(t.reportsSafe());
+}
+
+void test_close_delay_sustained_becomes_unsafe()
+{
+    TransitionTracker t = safeTracker();
+    t.step(TI(false, false, 3, 0, 30));
+    t.step(TI(false, false, 20, 0, 30));
+    TEST_ASSERT_TRUE(t.reportsSafe());
+    t.step(TI(false, false, 11, 0, 30));               // 31 s elapsed in total
+    TEST_ASSERT_TRUE(t.state == TransitionState::Unsafe);
+    TEST_ASSERT_FALSE(t.reportsSafe());
+}
+
+void test_close_delay_veto_invalid_is_immediate()
+{
+    TransitionTracker t = safeTracker();
+    t.step(TI(false, true, 3, 0, 30));                 // veto sensor failed / no data
+    TEST_ASSERT_TRUE(t.state == TransitionState::Unsafe);
+    TEST_ASSERT_FALSE(t.reportsSafe());
+    TransitionTracker u = safeTracker();               // data lost DURING the grace period
+    u.step(TI(false, false, 3, 0, 30));
+    TEST_ASSERT_TRUE(u.reportsSafe());
+    u.step(TI(false, true, 3, 0, 30));
+    TEST_ASSERT_TRUE(u.state == TransitionState::Unsafe);
+    TEST_ASSERT_FALSE(u.reportsSafe());
+}
+
+void test_close_delay_zero_is_immediate()
+{
+    TransitionTracker t = safeTracker();
+    t.step(TI(false, false, 3, 0, 0));
+    TEST_ASSERT_TRUE(t.state == TransitionState::Unsafe);
+    TransitionTracker n = safeTracker();
+    n.step(TI(false, false, 3, 0, NAN));               // garbage delay => immediate (fail safe)
+    TEST_ASSERT_TRUE(n.state == TransitionState::Unsafe);
+}
+
+void test_open_delay_symmetry()
+{
+    TransitionTracker t;
+    t.step(TI(false, false, 1, 20, 30));               // initialised Unsafe
+    t.step(TI(true, false, 3, 20, 30));
+    TEST_ASSERT_TRUE(t.state == TransitionState::TransitioningToSafe);
+    TEST_ASSERT_FALSE(t.reportsSafe());                // opening is not granted early
+    t.step(TI(false, false, 3, 20, 30));               // conditions revert
+    TEST_ASSERT_TRUE(t.state == TransitionState::Unsafe);
+    t.step(TI(true, false, 3, 20, 30));
+    t.step(TI(true, false, 10, 20, 30));
+    TEST_ASSERT_FALSE(t.reportsSafe());
+    t.step(TI(true, false, 11, 20, 30));               // 21 s >= 20 s
+    TEST_ASSERT_TRUE(t.state == TransitionState::Safe);
+    TEST_ASSERT_TRUE(t.reportsSafe());
+    TransitionTracker z;
+    z.step(TI(false, false, 1, 0, 30));
+    z.step(TI(true, false, 3, 0, 30));                 // open delay 0: immediate
+    TEST_ASSERT_TRUE(z.state == TransitionState::Safe);
+}
+
 int main(int argc, char** argv)
 {
     (void)argc; (void)argv;
@@ -175,5 +292,12 @@ int main(int argc, char** argv)
     RUN_TEST(test_trend_ignores_nan);
     RUN_TEST(test_trend_insufficient_is_nan);
     RUN_TEST(test_trend_wraparound_and_flat);
+    RUN_TEST(test_aggregate_nodata_flag);
+    RUN_TEST(test_first_valid_evaluation_skips_open_delay);
+    RUN_TEST(test_close_delay_blip_stays_safe);
+    RUN_TEST(test_close_delay_sustained_becomes_unsafe);
+    RUN_TEST(test_close_delay_veto_invalid_is_immediate);
+    RUN_TEST(test_close_delay_zero_is_immediate);
+    RUN_TEST(test_open_delay_symmetry);
     return UNITY_END();
 }

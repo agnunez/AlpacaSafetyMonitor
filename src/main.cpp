@@ -32,8 +32,6 @@ ObservingConditionsDevice observingConditions(sensorManager);
 DomeDevice dome(domeController);
 
 unsigned long lastUpdate = 0;
-bool previousSafe = false;
-static volatile bool i2cReconfigPending = false;   // set by /api/hardware POST and settings import
 
 using settingscore::ValidationResult;
 
@@ -68,6 +66,43 @@ static bool i2cChanged(const HardwareConfig& a, const HardwareConfig& b)
 {
     return a.i2c_sda != b.i2c_sda || a.i2c_scl != b.i2c_scl ||
            a.bme280_addr != b.bme280_addr || a.mlx90614_addr != b.mlx90614_addr;
+}
+
+// JSON answer of a roof command: HTTP 200 {"success":true,"result":"accepted|noop"} or
+// HTTP 409 {"success":false,"result":"<code>","error":"<text>"} (same result codes as Alpaca)
+static void sendDomeResult(AsyncWebServerRequest* request, DomeCommandResult res)
+{
+    bool ok = (res == DomeCommandResult::Accepted || res == DomeCommandResult::NoOp);
+    DynamicJsonDocument d(256);
+    d["success"] = ok;
+    d["result"]  = domeCommandResultName(res);
+    const char* msg = domeCommandResultMessage(res);
+    if (msg) d["error"] = msg;
+    String out;
+    serializeJson(d, out);
+    request->send(ok ? 200 : 409, "application/json", out);
+}
+
+// Effective safety (the value Alpaca IsSafe reports) + a short reason, for MQTT <prefix>/state
+static void effectiveSafetyText(const RoofSnapshot& rs, bool& isSafe, const char*& verdict, const char*& reason)
+{
+    SafetyState st = safetyEngine.state();
+    isSafe = (rs.eff == EffSafety::Safe);
+    verdict = RoofSupervisor::effName(rs.eff);
+    switch (rs.eff) {
+        case EffSafety::Safe:
+            reason = (st == SafetyState::TransitioningToUnsafe) ? "Safe (close delay running)" : "All metrics safe";
+            break;
+        case EffSafety::Unknown:
+            reason = "Unknown (boot grace or no safety verdict yet)";
+            break;
+        default:
+            if (safetyEngine.isSafe())                    reason = "Unsafe (safety data stale)";
+            else if (st == SafetyState::TransitioningToSafe) reason = "Unsafe (open delay running)";
+            else if (safetyEngine.noData())               reason = "Unsafe (sensor data missing or invalid)";
+            else                                          reason = "Unsafe (safety threshold exceeded)";
+            break;
+    }
 }
 
 // Runs in loop(): the only place that persists roof state and talks to MQTT
@@ -148,10 +183,8 @@ void setup()
             sendValidationError(request, vr);
             return;
         }
-        settings.applyImport(plan);
+        settings.applyImport(plan);     // hands the candidate to loop() (timing / I2C / NTP applied there)
         if (plan.wifiPresent) wifiManager.replaceCredentials(plan.wifi, plan.wifiCount);
-        domeController.reloadTimeoutsFromSettings();   // timing applies live, pins/driver after reboot
-        if (i2cChanged(before.hardware, plan.cand.hardware)) i2cReconfigPending = true;
         bool reboot = SettingsManager::rebootRequired(before, plan.cand);
         request->send(200, "application/json", reboot ? F("{\"success\":true,\"reboot_required\":true}")
                                                       : F("{\"success\":true,\"reboot_required\":false}"));
@@ -177,9 +210,11 @@ void setup()
     srv->on("/api/hardware", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(1536);
         JsonObject root = doc.to<JsonObject>();
-        SettingsManager::writeHardwareJson(root, settings.hardware());
+        const Settings cur = settings.snapshot();       // consistent copy (async task)
+        SettingsManager::writeHardwareJson(root, cur.hardware);
         root["api_key_set"] = settings.apiKeySet();
-        root["ap_password_set"] = (settings.hardware().ap_password[0] != '\0');
+        root["ap_password_set"] = (cur.hardware.ap_password[0] != '\0');
+        root["time_synced"] = (time(nullptr) > 1700000000);   // wall clock set by NTP
         root["config_recovered"] = settings.configRecovered();
         JsonArray san = root.createNestedArray("config_sanitized");   // invalid stored values replaced at boot
         size_t sn = 0;
@@ -202,8 +237,7 @@ void setup()
         SettingsManager::validateCandidate(cand, &sec, vr);
         if (!vr.ok()) { sendValidationError(request, vr); return; }
 
-        settings.commit(cand, &sec);
-        if (i2cChanged(before.hardware, cand.hardware)) i2cReconfigPending = true;   // applied from loop()
+        settings.commit(cand, &sec);    // applied by loop() (I2C pins, NTP server and timing take effect live)
         bool reboot = SettingsManager::rebootRequired(before, cand);
         request->send(200, "application/json", reboot ? F("{\"success\":true,\"reboot_required\":true}")
                                                       : F("{\"success\":true}"));
@@ -214,7 +248,8 @@ void setup()
     srv->on("/api/safety", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(1536);
         JsonObject root = doc.to<JsonObject>();
-        SettingsManager::writeSafetyJson(root, settings.safety());
+        const Settings cur = settings.snapshot();
+        SettingsManager::writeSafetyJson(root, cur.safety);
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
@@ -238,16 +273,15 @@ void setup()
     srv->on("/api/dome", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(2560);
         JsonObject root = doc.to<JsonObject>();
-        const DomeConfig& dm = settings.dome();
+        const Settings cur = settings.snapshot();
+        const DomeConfig& dm = cur.dome;
         SettingsManager::writeDomeJson(root, dm);
         root["unique_id"]          = dm.unique_id;
         // Live state (from the roof task's status snapshot)
         RoofSnapshot rs = domeController.snapshot();
         root["safety_override"]    = rs.overrideActive;   // RAM only
-        int s = (int)rs.status;
-        const char* names[] = {"Open","Closed","Opening","Closing","Error"};
-        root["shutter_status"]  = s;
-        root["shutter_name"]    = (s >= 0 && s <= 4) ? names[s] : "Unknown";
+        root["shutter_status"]  = (int)rs.status;
+        root["shutter_name"]    = shutterStatusName(rs.status);
         root["shutter_reason"]  = rs.reason;
         root["endstop_open"]    = rs.endstopOpen;
         root["endstop_closed"]  = rs.endstopClosed;
@@ -263,6 +297,27 @@ void setup()
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
+    });
+
+    // Roof commands over REST (API key required). Same pre-check and command queue as the Alpaca
+    // methods; the result codes are returned as JSON. Registered BEFORE the /api/dome JSON handler
+    // (which would otherwise also match the sub-paths).
+    srv->on("/api/dome/open", HTTP_POST, [](AsyncWebServerRequest* request) {
+        if (!apiRequireAuth(request)) return;
+        sendDomeResult(request, domeController.openShutter());
+    });
+    srv->on("/api/dome/close", HTTP_POST, [](AsyncWebServerRequest* request) {
+        if (!apiRequireAuth(request)) return;
+        sendDomeResult(request, domeController.closeShutter());
+    });
+    srv->on("/api/dome/abort", HTTP_POST, [](AsyncWebServerRequest* request) {
+        if (!apiRequireAuth(request)) return;
+        sendDomeResult(request, domeController.abortSlew());
+    });
+    // Clears a roof Error: the roof task re-derives the state from the endstops, never drives
+    srv->on("/api/dome/clear_error", HTTP_POST, [](AsyncWebServerRequest* request) {
+        if (!apiRequireAuth(request)) return;
+        sendDomeResult(request, domeController.clearError());
     });
 
     // Dome config POST
@@ -296,9 +351,8 @@ void setup()
                 if (want != domeController.safetyOverride()) domeController.setSafetyOverride(want);
             }
 
-            // Hot-reload timing parameters: copied to the roof task, applied while idle
+            // Timing parameters reach the roof task from loop() once the candidate is applied
             // (driver type and pins apply after reboot)
-            domeController.reloadTimeoutsFromSettings();
 
             char resp[64];
             snprintf(resp, sizeof(resp), "{\"success\":true,\"reboot_required\":%s}",
@@ -311,7 +365,8 @@ void setup()
     srv->on("/api/mqtt", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(512);
         JsonObject root = doc.to<JsonObject>();
-        const MqttConfig& mq = settings.mqtt();
+        const Settings cur = settings.snapshot();
+        const MqttConfig& mq = cur.mqtt;
         SettingsManager::writeMqttJson(root, mq);
         root["password_set"] = (mq.password[0] != '\0');
         String out;
@@ -371,6 +426,33 @@ void loop()
     RoofEvent ev;
     while (domeController.popEvent(ev)) handleRoofEvent(ev);
 
+    // Settings candidates committed by handlers are applied HERE (loop() is the only writer of the
+    // live settings, so loop-context readers never see a torn struct), then side effects follow.
+    static bool ntpRefresh = false;
+    {
+        Settings prev;
+        if (settings.applyPending(&prev)) {
+            domeController.reloadTimeoutsFromSettings();      // timing: copied to the roof task
+            if (i2cChanged(prev.hardware, settings.hardware())) sensorManager.reconfigureI2C();
+            if (strcmp(prev.hardware.ntp_server, settings.hardware().ntp_server) != 0) ntpRefresh = true;
+        }
+    }
+
+    // NTP: once per WiFi connect (and again when the server setting changed). "" = disabled.
+    {
+        static bool wasConnected = false;
+        bool conn = wifiManager.isConnected();
+        if (conn && (!wasConnected || ntpRefresh)) {
+            const char* ntp = settings.hardware().ntp_server;
+            if (ntp[0] != '\0') {
+                configTime(0, 0, ntp);
+                Serial.printf("# NTP: using %s\n", ntp);
+            }
+        }
+        if (conn) ntpRefresh = false;
+        wasConnected = conn;
+    }
+
     // Deferred persistence: handlers only mark a save, the SPIFFS/NVS write happens here.
     // (Not while an OTA image is being written: the filesystem may be unmounted.)
     if (!otaHandler.busy()) {
@@ -378,9 +460,22 @@ void loop()
         alpacaServer.service();
     }
 
-    if (i2cReconfigPending) {
-        i2cReconfigPending = false;
-        sensorManager.reconfigureI2C();
+    // MQTT <prefix>/state = effective safety (what Alpaca IsSafe reports), checked every loop so
+    // changes caused by boot grace / stale data are published too; republished after a reconnect.
+    {
+        static bool havePub = false, lastSafe = false, wasMqtt = false;
+        static char lastReason[64] = "";
+        bool mqttUp = mqttClient.isConnected();
+        RoofSnapshot rs = domeController.snapshot();
+        bool eff; const char* verdict; const char* reason;
+        effectiveSafetyText(rs, eff, verdict, reason);
+        if (mqttUp && (!wasMqtt || !havePub || eff != lastSafe || strcmp(reason, lastReason) != 0)) {
+            mqttClient.publishSafetyState(eff, verdict, reason);
+            havePub = true;
+            lastSafe = eff;
+            strlcpy(lastReason, reason, sizeof(lastReason));
+        }
+        wasMqtt = mqttUp;
     }
 
     unsigned long interval = settings.hardware().measure_interval_ms;
@@ -397,15 +492,8 @@ void loop()
         safetyEngine.update(deltaMs);
         bool safe = safetyEngine.isSafe();
 
-        // Update ASCOM devices
+        // Update ASCOM devices (raw engine verdict, diagnostics only)
         safetyMonitor.updateSafetyState(safe);
-
-        // MQTT notifications on state change
-        if (safe != previousSafe) {
-            const char* reason = safe ? "All metrics safe" : "Safety threshold exceeded";
-            mqttClient.publishSafetyState(safe, reason);
-            previousSafe = safe;
-        }
 
         // Periodic MQTT sensor publish
         if (settings.mqtt().enabled && mqttClient.isConnected()) {

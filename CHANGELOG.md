@@ -19,6 +19,16 @@ Large refactor of roof control, safety logic, Alpaca conformance, sensors, setti
 - **API changes:** `GET /save_settings` (state change on GET) is now `PUT`/`POST` `/management/v1/server/save` (alias `/save_settings`); `GET /api/mqtt` and settings export no longer return passwords; unknown `/api/` and `/management/` routes answer 400, other unknown URLs 404.
 - **Safety semantics:** safety is no longer a plain weighted vote. Veto metrics (default: sky temperature) force UNSAFE when unsafe or invalid; a failed or stale veto sensor means UNSAFE. Alpaca `IsSafe` is now the supervisor's *effective* safety (verdict not older than 30 s).
 
+### Fixes after the documentation pass (P6)
+
+- **Settings consistency:** `SettingsManager::commit()` no longer writes the live settings from the AsyncTCP task. Handlers hand the validated candidate over (spinlock-protected pending slot); `loop()` applies it (`applyPending()`), then reloads the roof timing, reconfigures I2C and refreshes NTP. Handlers read consistent copies (`snapshot()`, which returns the pending candidate if one waits). The API key digest is read/written under the same lock.
+- **Safety delays:** `delay_to_close_s` now works as documented (grace period during which the verdict stays SAFE; `0` = immediate; no grace when a veto metric is invalid or all sensors failed). Logic in `lib/SafetyCore` (`TransitionTracker`) with native tests. After a reboot the first valid evaluation initialises the verdict without `delay_to_open_s`, so a night-time reboot no longer closes an open roof once the boot grace ends.
+- **MQTT `<prefix>/state`** publishes the effective safety (same as Alpaca `IsSafe`), with `verdict` and `reason`, also for boot-grace / stale-data changes and after reconnects.
+- **New REST routes** (API key): `POST /api/dome/open|close|abort|clear_error` with JSON result codes; the Dome tab uses them (Alpaca members return NotConnected for a client that is not connected) and shows a "Clear error" button in the Error state. New Dome Alpaca Action `ClearError` (unauthenticated: it never drives the motor).
+- **NTP:** new `hardware.ntp_server` setting (default `pool.ntp.org`, empty = off), configured once per WiFi connect from `loop()`; `GET /api/hardware` reports `time_synced`; Alpaca `DeviceState` now carries a `TimeStamp` once the clock is set.
+- **Web UI:** remaining XSS vectors closed (device tab titles, WiFi status, safety table, jsonFormer titles and `eval` of string values); Status tab shows effective safety and verdict (it read the non-existent `safe` key); endstop polarity label corrected; I2C change text corrected (applies live).
+- **Cleanups:** removed `SensorManager::allSensorsOk()` and `MqttClient::publishSensorFailure()`; `SafetyEngine::_sensors/_settings` are private (accessors); one `shutterStatusName()` in `lib/RoofCore`; `CORE_DEBUG_LEVEL=1`; `default_envs = esp32dev` (a bare `pio run` builds the firmware).
+
 ### Safety
 
 - Veto metrics, `veto` flag per metric in `SafetyThreshold` / `/api/safety`; failed, stale or out-of-range sensor data invalidates a metric.

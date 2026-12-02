@@ -25,6 +25,8 @@ AggregateResult aggregate(const MetricInput* m, size_t n)
 {
     AggregateResult r;
     r.safe = false; r.score = 0.0f; r.activeCount = 0; r.validCount = 0; r.vetoTripped = false;
+    r.noData = false;
+    bool vetoInvalid = false;
 
     float sum = 0.0f, total = 0.0f;
     bool vetoPresent = false;
@@ -37,12 +39,15 @@ AggregateResult aggregate(const MetricInput* m, size_t n)
         if (m[i].veto) {
             vetoPresent = true;
             if (!m[i].valid || !m[i].safe) r.vetoTripped = true;
+            if (!m[i].valid) vetoInvalid = true;
         } else if (m[i].valid) {
             float w = clampWeight(m[i].weight);
             total += w;
             if (m[i].safe) sum += w;
         }
     }
+
+    r.noData = (r.activeCount == 0 || r.validCount == 0 || vetoInvalid);
 
     if (r.activeCount == 0 || r.validCount == 0 || r.vetoTripped) {
         return r;   // Unsafe
@@ -56,6 +61,78 @@ AggregateResult aggregate(const MetricInput* m, size_t n)
         r.safe  = true;
     }
     return r;
+}
+
+bool TransitionTracker::step(const TransitionInput& in)
+{
+    const TransitionState before = state;
+    const bool closeNow = !(in.delayToCloseS > 0.0f);    // <= 0 or NaN
+    const bool openNow  = !(in.delayToOpenS  > 0.0f);
+
+    if (!initialized) {
+        if (in.noData) return false;                      // still no usable data: stay Unsafe
+        initialized = true;                               // first evaluation with data: no delays
+        state = in.instantSafe ? TransitionState::Safe : TransitionState::Unsafe;
+        timeToOpenS = 0.0f;
+        timeToCloseS = 0.0f;
+        return state != before;
+    }
+
+    switch (state) {
+        case TransitionState::Safe:
+            if (!in.instantSafe) {
+                if (in.noData || closeNow) {
+                    state = TransitionState::Unsafe;
+                    timeToCloseS = 0.0f;
+                } else {
+                    state = TransitionState::TransitioningToUnsafe;
+                    timeToCloseS = in.delayToCloseS;
+                }
+            }
+            break;
+
+        case TransitionState::Unsafe:
+            if (in.instantSafe) {
+                if (openNow) {
+                    state = TransitionState::Safe;
+                    timeToOpenS = 0.0f;
+                } else {
+                    state = TransitionState::TransitioningToSafe;
+                    timeToOpenS = in.delayToOpenS;
+                }
+            }
+            break;
+
+        case TransitionState::TransitioningToSafe:
+            if (!in.instantSafe) {
+                timeToOpenS = 0.0f;
+                state = TransitionState::Unsafe;
+            } else {
+                timeToOpenS -= in.deltaS;
+                if (timeToOpenS <= 0.0f) {
+                    timeToOpenS = 0.0f;
+                    state = TransitionState::Safe;
+                }
+            }
+            break;
+
+        case TransitionState::TransitioningToUnsafe:
+            if (in.instantSafe) {
+                timeToCloseS = 0.0f;
+                state = TransitionState::Safe;               // recovered: transition cancelled
+            } else if (in.noData) {
+                timeToCloseS = 0.0f;
+                state = TransitionState::Unsafe;             // data lost during the grace period
+            } else {
+                timeToCloseS -= in.deltaS;
+                if (timeToCloseS <= 0.0f) {
+                    timeToCloseS = 0.0f;
+                    state = TransitionState::Unsafe;
+                }
+            }
+            break;
+    }
+    return state != before;
 }
 
 Thresholds normalizeThresholds(float arm, float disarm, Direction dir)

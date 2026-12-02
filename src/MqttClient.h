@@ -5,6 +5,7 @@
 #include <WiFiClient.h>
 #include "SettingsManager.h"
 #include "Config.h"
+#include "RoofTypes.h"
 
 class MqttClient {
 public:
@@ -13,12 +14,10 @@ public:
     void begin();
     void loop();
 
-    void publishSafetyState(bool isSafe, const char* reason);
+    // <prefix>/state (retained): effective safety as reported by Alpaca IsSafe
+    void publishSafetyState(bool isSafe, const char* verdict, const char* reason);
     void publishSensorValues(const char* json);
-    void publishSensorFailure(const char* sensorName, bool failed);
     void publishDomeState(int state, const char* reason);
-
-    static const char* domeStateName(int state);
 
     bool isConnected();
 

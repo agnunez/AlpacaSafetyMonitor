@@ -46,7 +46,6 @@ public:
     const SensorBase* sensorAt(size_t i) const { return i < _count ? _sensors[i] : nullptr; }
 
     // --- Health ---
-    bool         allSensorsOk() const;
     SensorHealth overallHealth() const;
 
     // JSON health report for web UI / MQTT / diagnostics

@@ -74,21 +74,9 @@ void DomeDevice::writeDeviceState(StateList& list) {
 }
 
 // ----- Commands -----
-static const char* commandErrorText(DomeCommandResult res)
-{
-    switch (res) {
-        case DomeCommandResult::BlockedBySafety:       return "Unsafe conditions; opening blocked";
-        case DomeCommandResult::HardwareNotConfigured: return "Dome hardware not configured";
-        case DomeCommandResult::Faulted:               return "Roof fault, both endstops active or STOP pressed";
-        case DomeCommandResult::Busy:                  return "Roof busy";
-        case DomeCommandResult::NotSupported:          return "gate driver cannot stop mid-travel";
-        default:                                       return nullptr;
-    }
-}
-
 static void respondCommand(AlpacaServer* srv, AsyncWebServerRequest* r, DomeCommandResult res)
 {
-    const char* msg = commandErrorText(res);
+    const char* msg = domeCommandResultMessage(res);
     if (msg) srv->respondError(r, ErrInvalidOperation, msg);
     else     srv->respondOk(r);
 }
@@ -133,6 +121,7 @@ void DomeDevice::aPutSyncToAzimuth(AsyncWebServerRequest *r) {
 void DomeDevice::supportedActions(std::vector<std::string>& out) const {
     out.push_back("SetSafetyOverride");
     out.push_back("GetSafetyOverride");
+    out.push_back("ClearError");
 }
 
 void DomeDevice::executeAction(AsyncWebServerRequest *r, const char* action, const char* params) {
@@ -151,6 +140,14 @@ void DomeDevice::executeAction(AsyncWebServerRequest *r, const char* action, con
             return;
         }
         _alpacaServer->respondString(r, v ? "true" : "false");
+    } else if (iequals(action, "ClearError")) {
+        // Unauthenticated like OpenShutter/CloseShutter/AbortSlew on this device: ClearError can
+        // never drive the motor. The roof task only re-derives the state from the endstops (and
+        // clears a latched driver fault flag); the supervisor may then CLOSE an unsafe roof.
+        DomeCommandResult res = _ctrl.clearError();
+        const char* msg = domeCommandResultMessage(res);
+        if (msg) _alpacaServer->respondError(r, ErrInvalidOperation, msg);
+        else     _alpacaServer->respondString(r, domeCommandResultName(res));
     } else if (iequals(action, "GetSafetyOverride")) {
         _alpacaServer->respondString(r, _ctrl.safetyOverride() ? "true" : "false");
     } else {
@@ -181,8 +178,7 @@ void DomeDevice::aWriteJson(JsonObject& root) {
     JsonObject obj_state = root.createNestedObject(F("State"));
     RoofSnapshot snap = _ctrl.snapshot();
     int s = (int)snap.status;
-    const char* names[] = {"Open","Closed","Opening","Closing","Error"};
-    obj_state[F("#Shutter_Status")]   = (s >= 0 && s <= 4) ? names[s] : "Unknown";
+    obj_state[F("#Shutter_Status")]   = shutterStatusName((ShutterStatus)s);
     obj_state[F("#Endstop_Open")]     = snap.endstopOpen;
     obj_state[F("#Endstop_Closed")]   = snap.endstopClosed;
     obj_state[F("#Alarm")]            = snap.alarm;

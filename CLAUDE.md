@@ -5,11 +5,11 @@ ESP32 (DoitWiFi-32 DevKit) firmware: ASCOM Alpaca SafetyMonitor + ObservingCondi
 ## Build and test
 
 ```
-pio run -e esp32dev                 # compile (always pass -e: bare `pio run` also tries env native and fails)
-pio run -e esp32dev -t upload       # flash firmware
-pio run -e esp32dev -t uploadfs     # flash SPIFFS web UI (data/)
+pio run                            # compile (default env esp32dev; the native env is only for tests)
+pio run -t upload                  # flash firmware
+pio run -t uploadfs                # flash SPIFFS web UI (data/)
 pio device monitor                  # 115200 baud
-pio test -e native                  # host unit tests (170 cases, no hardware)
+pio test -e native                  # host unit tests (179 cases, no hardware)
 ```
 
 `pio` may not be on PATH on Windows: `~/.platformio/penv/Scripts/pio.exe`.
@@ -47,7 +47,7 @@ Top-level instances in `main.cpp` receive their dependencies by reference.
 
 - Pure logic goes in `lib/*Core` with native tests; the Arduino layer stays thin. Write C++14 (the native env uses MinGW gcc 6.3, `-std=gnu++14`).
 - **No SPIFFS/NVS writes from async handlers**: mark a save and let `loop()` perform it. **No MQTT, NVS, I2C, Serial or network in the roof task**: post a `RoofEvent`.
-- All settings changes go through a candidate: parse -> `SettingsManager::validateCandidate` (`SettingsValidator`, all sections + cross-section pin conflicts) -> `commit`. On failure return HTTP 400 with the field list and apply nothing. Secrets are never returned or exported.
+- All settings changes go through a candidate: parse -> `SettingsManager::validateCandidate` (`SettingsValidator`, all sections + cross-section pin conflicts) -> `commit` (hands the candidate to `loop()`, which applies it with `applyPending()`; `loop()` is the only writer of the live settings, handlers read consistent copies with `snapshot()`). On failure return HTTP 400 with the field list and apply nothing. Secrets are never returned or exported.
 - Every GPIO / timing / threshold default lives in `include/Config.h` as `DEFAULT_*`; `settingsApplyDefaults()` copies them.
 - Roof outputs must be driven to their idle level BEFORE `pinMode(OUTPUT)`; time values are wrapping `uint32_t` compared with `(uint32_t)(now - start)`.
 - State-changing REST routes call `apiRequireAuth(request)` first. POST handlers use `AsyncCallbackJsonWebHandler` (heap-allocated, `addHandler`); GET handlers use `server->on()`.
@@ -58,7 +58,7 @@ Top-level instances in `main.cpp` receive their dependencies by reference.
 ## Key endpoints
 
 - Web UI: `GET /setup` (`/` redirects there). Setup AP: SSID = hostname, `http://192.168.4.1/setup`.
-- REST (see README for the full table and auth): `/api/hardware`, `/api/safety`, `/api/safety/state`, `/api/dome` (GET live state, POST settings + `safety_override`), `/api/mqtt`, `/api/sensors/health`, `/api/settings/export|import`, `/api/wifi/{scan,status,networks,connect,ap}`, `/api/ota/{version,upload,fs}`.
+- REST (see README for the full table and auth): `/api/hardware`, `/api/safety`, `/api/safety/state`, `/api/dome` (GET live state, POST settings + `safety_override`), `POST /api/dome/{open,close,abort,clear_error}` (auth, JSON result), `/api/mqtt`, `/api/sensors/health`, `/api/settings/export|import`, `/api/wifi/{scan,status,networks,connect,ap}`, `/api/ota/{version,upload,fs}`.
 - Alpaca: UDP discovery 32227; `/management/*`; `/api/v1/{safetymonitor,observingconditions,dome}/0/*`; `/setup/v1/<type>/0/setup`; `PUT /management/v1/server/save`.
 - Auth: optional API key, header `X-Api-Key` (or `apikey` parameter); no key set = open. Alpaca device members are intentionally unauthenticated.
 

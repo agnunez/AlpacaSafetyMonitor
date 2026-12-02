@@ -84,11 +84,15 @@
                 <!-- HARDWARE TAB -->
                 <div class="tab-pane fade" id="tab-hardware">
                     <h5>Hardware Configuration</h5>
-                    <p class="text-muted small">Changes to I2C pins require reboot to take effect.</p>
+                    <p class="text-muted small">I2C pins / addresses, the NTP server and the measurement interval apply immediately; hostname and TSL2591 enable need a reboot.</p>
                     <div id="hw-form">
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Hostname</label>
                             <div class="col-sm-8"><input type="text" class="form-control form-control-sm" id="hw-hostname"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">NTP server <span class="small text-muted">(empty = off; clock <span id="hw-time-synced">?</span>)</span></label>
+                            <div class="col-sm-8"><input type="text" class="form-control form-control-sm" id="hw-ntp" maxlength="63" placeholder="pool.ntp.org"></div>
                         </div>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">I2C SDA Pin</label>
@@ -181,6 +185,7 @@
                         <button class="btn btn-success btn-sm" onclick="AlpacaApp.domeOpen()">Open</button>
                         <button class="btn btn-warning btn-sm" onclick="AlpacaApp.domeClose()">Close</button>
                         <button class="btn btn-danger btn-sm" onclick="AlpacaApp.domeAbort()">Abort</button>
+                        <button class="btn btn-secondary btn-sm" id="dome-clear-error" style="display:none;" onclick="AlpacaApp.domeClearError()">Clear error</button>
                     </div>
 
                     <hr>
@@ -273,7 +278,7 @@
                             <label class="col-sm-4 col-form-label">Endstop Active Low</label>
                             <div class="col-sm-8"><div class="custom-control custom-switch mt-1">
                                 <input type="checkbox" class="custom-control-input" id="dome-actlow">
-                                <label class="custom-control-label" for="dome-actlow">Switch closes to GND (NC)</label>
+                                <label class="custom-control-label" for="dome-actlow">Endstop input active LOW (tick only for NO switches to GND; leave unticked for the recommended NC wiring: HIGH = limit reached)</label>
                             </div></div>
                         </div>
 

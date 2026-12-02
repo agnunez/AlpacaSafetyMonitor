@@ -111,6 +111,18 @@ void validateHardware(const HardwareConfig& hw, ValidationResult& vr)
         }
     }
 
+    // ntp_server: "" (disabled) or a hostname / IP of 1..63 characters [A-Za-z0-9.-]
+    size_t nl = strnlen(hw.ntp_server, sizeof(hw.ntp_server));
+    if (nl >= sizeof(hw.ntp_server)) {
+        vr.add("hardware.ntp_server", "too long (max 63)");
+    } else {
+        for (size_t i = 0; i < nl; i++) {
+            char c = hw.ntp_server[i];
+            bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+            if (!ok) { vr.add("hardware.ntp_server", "only letters, digits, '-' and '.' are allowed (empty = NTP off)"); break; }
+        }
+    }
+
     if (!hwPinOk(hw.i2c_sda, true)) vr.add("hardware.i2c_sda", "invalid GPIO (0..33, not 6..11)");
     if (!hwPinOk(hw.i2c_scl, true)) vr.add("hardware.i2c_scl", "invalid GPIO (0..33, not 6..11)");
     if (hw.wifi_led_pin >= 0 && !hwPinOk(hw.wifi_led_pin, true))

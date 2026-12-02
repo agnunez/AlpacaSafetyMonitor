@@ -164,14 +164,6 @@ bool SensorManager::minAgeMs(uint32_t& out) const
 // ---------------------------------------------------------------------------
 // Health
 // ---------------------------------------------------------------------------
-bool SensorManager::allSensorsOk() const
-{
-    if (_count == 0) return false;
-    for (size_t i = 0; i < _count; i++)
-        if (_sensors[i]->health() != SensorHealth::OK) return false;
-    return true;
-}
-
 SensorHealth SensorManager::overallHealth() const
 {
     if (_count == 0) return SensorHealth::FAILED;

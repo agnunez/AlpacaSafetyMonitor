@@ -12,6 +12,7 @@ struct HardwareConfig {
     int8_t  wifi_led_pin;
     uint32_t measure_interval_ms;
     char    hostname[33];
+    char    ntp_server[64];         // "" = NTP disabled; hostname / IP of the time server
     float   sqm_offset;             // SQM calibration offset (mag/arcsec^2)
     char    ap_password[65];        // SECRET (NVS only, never in config.json); "" = open setup AP
 };

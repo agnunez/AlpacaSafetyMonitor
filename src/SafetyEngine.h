@@ -16,12 +16,8 @@ enum MetricIndex : uint8_t {
     METRIC_COUNT       = 4
 };
 
-enum class SafetyState : uint8_t {
-    SAFE,
-    UNSAFE,
-    TRANSITIONING_TO_SAFE,
-    TRANSITIONING_TO_UNSAFE
-};
+// Safe / Unsafe / TransitioningToSafe / TransitioningToUnsafe (see SafetyCore::TransitionTracker)
+using SafetyState = safetycore::TransitionState;
 
 // Thread-safe verdict snapshot (contract for consumers on other tasks).
 enum class SafetyVerdict : uint8_t { Unknown, Safe, Unsafe };
@@ -38,9 +34,14 @@ public:
     // Main evaluation method -- call every measurement cycle
     void update(unsigned long deltaMs);
 
-    // Overall safety result
-    bool isSafe() const { return _state == SafetyState::SAFE; }
-    SafetyState state() const { return _state; }
+    // Reported verdict: SAFE while Safe and during the delay_to_close_s grace period
+    // (except when the grace is skipped because of lost data, see SafetyCore).
+    bool isSafe() const { return _trk.reportsSafe(); }
+    SafetyState state() const { return _trk.state; }
+
+    // Collaborators (read-only access for the Alpaca device / diagnostics)
+    SensorManager&  sensors()  { return _sensors; }
+    SettingsManager& settings() { return _settings; }
 
     // Lock-free snapshot of the last completed update(); Unknown until the first update completes
     SafetySnapshot snapshot() const {
@@ -62,8 +63,11 @@ public:
     float skyTempTrend()  const { return _skyRate; }
 
     // Transition timer accessors (seconds remaining)
-    float timeToOpen()  const { return _timeToOpenS; }
-    float timeToClose() const { return _timeToCloseS; }
+    float timeToOpen()  const { return _trk.timeToOpenS; }
+    float timeToClose() const { return _trk.timeToCloseS; }
+
+    // True while a veto metric is invalid / no sensor has valid data (no grace period applies)
+    bool noData() const { return _noData; }
 
     // Weighted aggregation score (0.0 .. 1.0)
     float aggregateScore() const { return _aggregateScore; }
@@ -77,13 +81,11 @@ public:
     // Convert state enum to string
     static const char* stateToString(SafetyState s);
 
-    // Public references so device classes can read sensors/settings for JSON
+private:
     SensorManager&  _sensors;
     SettingsManager& _settings;
 
-private:
-
-    SafetyState _state = SafetyState::UNSAFE;
+    safetycore::TransitionTracker _trk;   // state + countdown timers
 
     std::atomic<uint8_t>  _snapVerdict{0};     // SafetyVerdict
     std::atomic<uint32_t> _snapUpdatedMs{0};
@@ -96,13 +98,10 @@ private:
     bool  _aggregateSafe = false;
     bool  _anyValid = false;
     bool  _vetoTripped = false;
+    bool  _noData = true;       // veto metric invalid / no valid sensor (no grace period)
 
     // Weighted aggregation result
     float _aggregateScore = 0.0f;
-
-    // Transition delay timers (seconds, counting down)
-    float _timeToOpenS  = 0.0f;  // UNSAFE -> SAFE countdown
-    float _timeToCloseS = 0.0f;  // SAFE -> UNSAFE countdown
 
     // Trend analysis circular buffers -- 12 samples spanning trend_window_s
     CircularBuffer<uint32_t, 12> _timeHistory;   // millis() of each sample

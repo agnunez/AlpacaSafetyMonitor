@@ -151,7 +151,7 @@ Commits: `b0bcc22` hygiene, `23c0bf9` platform pin, `4bdc9c3` P1/T1-A roof core,
 | A7 | Fixed | 4bdc9c3 | Boot: unknown position -> Error "position unknown" (supervisor closes at once); Open/Closed/Error persisted from `loop()` |
 | A8 | Fixed | 4bdc9c3 | `IsSafe` not writable/restorable; `Safety_Monitor_Status` is a read-only state field |
 | A9 | Fixed | 4bdc9c3, 570e9b0 | Override RAM-only with expiry (default 1800 s); the `SetSafetyOverride` Action checks the API key when one is set |
-| A10 | Partially | 73560f8, 9e59746 | Roof: queue + snapshot; sensors: per-sensor spinlock; verdict: atomics. **Remaining:** `SettingsManager::commit()` copies the whole `Settings` from the AsyncTCP task with no lock while `loop()` reads `safety()` / `hardware()` (torn read possible; values are validated before commit, so the effect is a transient odd threshold, not a crash) |
+| A10 | Fixed | P6 (uncommitted) | Roof: queue + snapshot; sensors: per-sensor spinlock; verdict: atomics; settings: handlers commit a candidate that `loop()` applies (single writer), handlers read `snapshot()` copies, API key digest under the same lock |
 | A11 | Fixed | 4bdc9c3, 193449c | Central validator: pin capability, cross-section conflicts, timing bounds; `endstop_active_low` flagged reboot-required |
 | A12 | Fixed | 4bdc9c3 | Open/Close refused (`Faulted`) while both endstops are active or STOP is held |
 
@@ -205,8 +205,8 @@ Commits: `b0bcc22` hygiene, `23c0bf9` platform pin, `4bdc9c3` P1/T1-A roof core,
 | E1 | Partially | 4bdc9c3, 193449c | Optional API key (SHA-256, 429 lockout) on all state-changing routes. **Remaining:** no key by default (open), plain HTTP (key in clear), no CSRF token, and Alpaca device members (open/close/abort) are intentionally unauthenticated |
 | E2 | Fixed | 193449c | Magic byte + optional MD5, real error paths, refused while moving, filesystem OTA preserves settings |
 | E3 | Fixed | 73560f8, 193449c | WPA2 setup AP (open on migrated devices), captive-portal redirect, periodic retry of stored networks, AP shut down after connect, hostname sanitised for DNS |
-| E4 | Partially | 193449c | SSID tables, sensor names and messages use `.text()`. **Remaining unescaped `.html()`** in `data/www/js/app.js`: device tab titles (`dev.DeviceName` in `loadDevices`) and the WiFi status table (`d.ssid`, `d.state`); DeviceName is user-editable and the SSID is chosen by the network operator |
-| E5 | Fixed | 73560f8 | LWT + retained, 1024 B buffer, escaped JSON. `publishSensorFailure()` still exists but is never called (dead code) |
+| E4 | Fixed | 193449c, P6 (uncommitted) | All server strings are escaped or inserted with `.text()` (device tab titles, WiFi status, safety table, jsonFormer titles; `eval` of string values uses `JSON.stringify`) |
+| E5 | Fixed | 73560f8 | LWT + retained, 1024 B buffer, escaped JSON. The unused `publishSensorFailure()` was removed in P6 |
 | E6 | Fixed | 193449c | UI uses `DELETE /api/wifi/networks`, `/api/wifi/ap`, `PUT /management/v1/server/save` |
 | E7 | Fixed | 9e59746, 193449c | Status tab reads `sensors[]`, `is_safe`, `metrics{}` |
 | E8 | Fixed | 193449c | No `ascom.png` reference, no stray zero-width space |
@@ -215,12 +215,12 @@ Commits: `b0bcc22` hygiene, `23c0bf9` platform pin, `4bdc9c3` P1/T1-A roof core,
 
 | Item | Status | Notes |
 |---|---|---|
-| Duplication | Partially | Device array pattern and BME/MLX health code removed (SensorBase), threshold lambdas replaced by `read/writeSafetyJson`. Roof state-name tables still exist in four places (`main.cpp` `/api/dome`, `DomeDevice::aWriteJson`, `MqttClient::domeStateName`, `DomeController` `statusName`) |
-| Dead code | Partially | `_putJsondata`, `_serverID`, `AlpacaDiscoveryBuffer`, `SensorReading` gone; `SensorManager::allSensorsOk()` and `MqttClient::publishSensorFailure()` are unused |
-| Encapsulation | Open | `SafetyEngine::_sensors/_settings` are still public and read by `SafetyMonitorDevice::aWriteJson` |
+| Duplication | Fixed | Device array pattern and BME/MLX health code removed (SensorBase), threshold lambdas replaced by `read/writeSafetyJson`, one `shutterStatusName()` in `lib/RoofCore` (P6) |
+| Dead code | Fixed | `_putJsondata`, `_serverID`, `AlpacaDiscoveryBuffer`, `SensorReading`, `allSensorsOk()`, `publishSensorFailure()` gone |
+| Encapsulation | Fixed | `SafetyEngine::_sensors/_settings` are private; `sensors()` / `settings()` accessors (P6) |
 | Unsafe strings | Fixed | `strcat` into fixed buffers gone; typed `respond*` overloads |
-| Versions | Fixed | `FW_VERSION` only in `include/version.h` (bumped to 2.1.0); the Alpaca library includes it. The `platformio.ini` header comment still says "v2.0" (comment only) |
-| Build | Partially | Platform and all libs pinned, ESPAsyncWebServer replaced by the ESP32Async fork. `CORE_DEBUG_LEVEL=3` is still set in the only firmware env; a bare `pio run` also builds env `native` and fails (use `-e esp32dev`) |
+| Versions | Fixed | `FW_VERSION` only in `include/version.h` (bumped to 2.1.0); the Alpaca library includes it |
+| Build | Fixed | Platform and all libs pinned, ESPAsyncWebServer replaced by the ESP32Async fork, `CORE_DEBUG_LEVEL=1`, `default_envs = esp32dev` (bare `pio run` works) |
 
 ### G. Docs & repo hygiene
 
@@ -237,9 +237,6 @@ Commits: `b0bcc22` hygiene, `23c0bf9` platform pin, `4bdc9c3` P1/T1-A roof core,
 
 1. **Hardware validation:** bench test of both back-ends (idle level during reset/boot, endstop polarity, current sense, supervisor close on a real roof, gate-kit reset behaviour) and **ASCOM ConformU** runs for SafetyMonitor, ObservingConditions and Dome.
 2. **E1:** decide whether to require an API key by default, or add HTTPS; Alpaca device members stay open by design.
-3. **E4:** escape `DeviceName` and the WiFi status values in `app.js` (or use `.text()`).
-4. **A10:** make `SettingsManager::commit()` and its readers consistent (lock or snapshot) so threshold changes cannot be read half-written.
-5. **C2:** calibrate or replace the cloud-cover estimate.
-6. **F:** unify the roof state-name tables; remove `allSensorsOk()` / `publishSensorFailure()` or use them; make `SafetyEngine` members private; lower `CORE_DEBUG_LEVEL` for release; add `default_envs = esp32dev` so a bare `pio run` works; fix the "v2.0" comment in `platformio.ini`.
-7. **G:** finish the Spanish installation guide and regenerate the PDF; delete `alpaca_observatory.zip`.
-8. Other observations from the P5a read-through (not in the original review): MQTT `state` is published from the raw engine verdict while Alpaca `IsSafe` uses the supervisor's effective safety (they can differ during boot grace or with stale data); `delay_to_close_s` has no effect on the reported verdict because `TRANSITIONING_TO_UNSAFE` already reports not-safe; `DomeController::clearError()` is not reachable from any route or button (an Error state is cleared by an accepted Close); nothing sets the wall clock (no NTP), so `DeviceState` never carries a `TimeStamp`; `docs/hardware/HARDWARE.md` pointed at `src/Config.h` (the file is `include/Config.h`; corrected).
+3. **C2:** calibrate or replace the cloud-cover estimate.
+4. **G:** finish the Spanish installation guide and regenerate the PDF; delete `alpaca_observatory.zip`.
+5. P6 fixed the observations from the P5a read-through: MQTT `state` now publishes the effective safety, `delay_to_close_s` is effective, clear-error is reachable (REST route, Dome tab button, Alpaca Action `ClearError`), NTP sets the wall clock (`TimeStamp` in `DeviceState`). `docs/hardware/HARDWARE.md` pointed at `src/Config.h` (the file is `include/Config.h`; corrected).

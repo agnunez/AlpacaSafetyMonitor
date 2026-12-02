@@ -71,18 +71,27 @@ public:
     // ---- Persistence ----
     // Handlers (AsyncTCP context) only mark a save; loop() performs the SPIFFS/NVS writes.
     void requestSave() { _savePending = true; }
-    bool savePending() const { return _savePending || _secretsDirty; }
-    void service();                 // call from loop()
+    bool savePending() const { return _savePending || _secretsDirty || _hasPending; }
+    void service();                 // call from loop(): performs the deferred SPIFFS/NVS writes
     bool saveNow();                 // config.json atomic write (setup()/loop() context only)
     bool saveDomeStateToNVS(uint8_t state);
 
     // ---- Candidate handling (validate everything first, apply all-or-nothing) ----
-    Settings snapshot() const { return _s; }
+    // Consistent copy of the settings (safe from any task). While a committed candidate has not
+    // been applied yet by loop() the copy is that candidate ("latest intended state"), so a
+    // handler that does snapshot -> modify -> commit never works on stale data.
+    Settings snapshot() const;
     // Validates the candidate (all sections, cross-section conflicts, secrets)
     static void validateCandidate(const Settings& cand, const SecretInput* sec,
                                   settingscore::ValidationResult& vr);
-    // Copies the candidate into the live settings, updates secrets, marks a save
+    // Hands a validated candidate (+ secrets) over to loop(); callable from any task. Nothing in
+    // the live settings changes here: loop() applies it with applyPending(). A newer commit
+    // replaces a candidate that was not applied yet.
     void commit(const Settings& cand, const SecretInput* sec = nullptr);
+    // loop() ONLY (the single writer of the live settings, so loop-context readers that keep
+    // const references never see a torn struct). Applies a pending candidate, marks the save
+    // and returns true; *before (optional) receives the previous live settings.
+    bool applyPending(Settings* before = nullptr);
     // True when something that only applies after a reboot differs (driver, pins, TSL, hostname)
     static bool rebootRequired(const Settings& before, const Settings& after);
 
@@ -104,7 +113,7 @@ public:
 
     // ---- API key (only a SHA-256 digest is kept) ----
     bool apiKeySet() const { return _apiKeySet; }
-    void setApiKey(const char* key);            // "" clears
+    void setApiKey(const char* key);            // "" clears (any task, lock protected)
     bool verifyApiKey(const char* candidate, size_t len) const;   // constant-time digest compare
 
     bool configRecovered() const { return _configRecovered; }
@@ -126,6 +135,12 @@ public:
 private:
     Preferences _nvs;
     Settings    _s;
+
+    // Candidate hand-over from handlers to loop() (see commit()/applyPending())
+    mutable portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;   // guards _s writes, _pend*, api key hash
+    Settings    _pend;
+    SecretInput _pendSec;
+    volatile bool _hasPending = false;
 
     volatile bool _savePending = false;
     volatile bool _secretsDirty = false;

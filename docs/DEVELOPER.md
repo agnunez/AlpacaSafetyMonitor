@@ -11,7 +11,7 @@ Architecture deep-dive and extension how-tos for AlpacaSafetyRoR (firmware 2.1.x
 | Others | ArduinoJson 6.21.5, Adafruit MLX90614 2.1.5 / BME280 2.2.4 / BusIO 1.14.5 / Unified Sensor 1.1.14, PubSubClient 2.8 | All pinned for reproducible builds. |
 | Native tests | `[env:native]`, `-std=gnu++14`, `test_build_src = no`, `lib_ignore = AlpacaServerESP32` | Host unit tests of the pure `lib/*Core` code. |
 
-The host compiler on the Windows development machine is MinGW gcc 6.3, so **pure code is C++14 and must avoid anything newer** (no `std::optional`, no structured bindings, no `constexpr` `if`). Commands: `pio run -e esp32dev`, `pio run -e esp32dev -t upload`, `-t uploadfs`, `pio test -e native` (a bare `pio run` also builds env `native`, which fails because the Arduino sources cannot compile on the host).
+The host compiler on the Windows development machine is MinGW gcc 6.3, so **pure code is C++14 and must avoid anything newer** (no `std::optional`, no structured bindings, no `constexpr` `if`). Commands: `pio run` (default env `esp32dev`), `pio run -t upload`, `-t uploadfs`, `pio test -e native`.
 
 ## 2. Layers
 
@@ -265,4 +265,4 @@ Hardware-facing code (`src/*`) has no automated tests; changes there need a benc
 - Do not return or log secrets (API key, passwords).
 - The Alpaca device members are unauthenticated by design; do not put configuration or secrets behind them.
 - `FW_VERSION` is defined only in `include/version.h`.
-- After changes to `data/`, remember `pio run -e esp32dev -t uploadfs` (or the filesystem OTA).
+- After changes to `data/`, remember `pio run -t uploadfs` (or the filesystem OTA).

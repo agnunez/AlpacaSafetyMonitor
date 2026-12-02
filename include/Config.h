@@ -4,6 +4,7 @@
 
 // Device identity
 #define DEFAULT_HOSTNAME        "alpaca_esp32"
+#define DEFAULT_NTP_SERVER      "pool.ntp.org"   // "" disables NTP
 #define DEFAULT_DEVICE_NAME     "AlpacaESP32driver"
 
 // ASCOM Alpaca ports

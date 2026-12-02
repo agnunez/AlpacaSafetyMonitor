@@ -510,9 +510,25 @@ void test_sanitize_everything_broken_ends_valid()
     TEST_ASSERT_TRUE_MESSAGE(vr.ok(), vr.summary().c_str());
 }
 
+void test_ntp_server_rules()
+{
+    Settings s = defaults();
+    TEST_ASSERT_EQUAL_STRING("pool.ntp.org", s.hardware.ntp_server);
+    TEST_ASSERT_FALSE(check(s).has("hardware.ntp_server"));
+    s.hardware.ntp_server[0] = ' ';                       // empty = NTP disabled
+    TEST_ASSERT_FALSE(check(s).has("hardware.ntp_server"));
+    strcpy(s.hardware.ntp_server, "time-a.example.org");
+    TEST_ASSERT_FALSE(check(s).has("hardware.ntp_server"));
+    strcpy(s.hardware.ntp_server, "bad server!");
+    TEST_ASSERT_TRUE(check(s).has("hardware.ntp_server"));
+    memset(s.hardware.ntp_server, 'a', sizeof(s.hardware.ntp_server));   // not terminated
+    TEST_ASSERT_TRUE(check(s).has("hardware.ntp_server"));
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_ntp_server_rules);
     RUN_TEST(test_defaults_are_valid);
     RUN_TEST(test_weight_out_of_range);
     RUN_TEST(test_non_finite_values);

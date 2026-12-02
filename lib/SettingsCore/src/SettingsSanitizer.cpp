@@ -17,6 +17,7 @@ struct FieldRef {
 
 const FieldRef kFields[] = {
     RF("hardware.hostname", hardware.hostname),
+    RF("hardware.ntp_server", hardware.ntp_server),
     RF("hardware.i2c_sda", hardware.i2c_sda),
     RF("hardware.i2c_scl", hardware.i2c_scl),
     RF("hardware.wifi_led_pin", hardware.wifi_led_pin),

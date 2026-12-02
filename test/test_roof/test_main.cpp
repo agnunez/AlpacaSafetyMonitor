@@ -446,9 +446,21 @@ TEST(alarm_beacon_blinks_when_idle) {
     TEST_ASSERT_FALSE(r.io.beacon);
 }
 
+static void test_status_and_result_names()
+{
+    TEST_ASSERT_EQUAL_STRING("Open", shutterStatusName(ShutterStatus::Open));
+    TEST_ASSERT_EQUAL_STRING("Closing", shutterStatusName(ShutterStatus::Closing));
+    TEST_ASSERT_EQUAL_STRING("Error", shutterStatusName(ShutterStatus::Error));
+    TEST_ASSERT_EQUAL_STRING("Unknown", shutterStatusName((ShutterStatus)9));
+    TEST_ASSERT_EQUAL_STRING("accepted", domeCommandResultName(DomeCommandResult::Accepted));
+    TEST_ASSERT_NULL(domeCommandResultMessage(DomeCommandResult::NoOp));
+    TEST_ASSERT_NOT_NULL(domeCommandResultMessage(DomeCommandResult::Busy));
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_status_and_result_names);
     RUN2(boot_neither_is_error);
     RUN2(boot_closed);
     RUN2(open_blocked_when_unsafe);

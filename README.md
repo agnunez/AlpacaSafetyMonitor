@@ -51,12 +51,12 @@ Requirements: [PlatformIO](https://platformio.org/) (CLI or VS Code extension) a
 2. Build and flash the firmware, then the web UI filesystem (SPIFFS image from `data/`):
 
    ```
-   pio run -e esp32dev -t upload
-   pio run -e esp32dev -t uploadfs
+   pio run -t upload
+   pio run -t uploadfs
    pio device monitor        # serial console, 115200 baud
    ```
 
-   Always pass `-e esp32dev`: the project also defines a `native` test environment that cannot build the Arduino sources, so a bare `pio run` fails on it.
+   `pio run` builds the default environment `esp32dev`; the `native` environment only runs the host unit tests (`pio test -e native`).
 
    The platform is pinned to `espressif32@6.4.0` (Arduino core 2.0.x) in `platformio.ini`; see [docs/DEVELOPER.md](docs/DEVELOPER.md) for why.
 3. First boot with no stored WiFi network starts the **setup access point**. Its SSID is the hostname (default `alpaca_esp32`).
@@ -78,7 +78,8 @@ Setting an API key (Hardware tab) is recommended; see [Security](#security).
 - Four metrics: ambient temperature, sky temperature, humidity, dew margin (temperature minus dew point, Magnus formula). Each has separate arm/disarm thresholds (hysteresis); reversed thresholds are normalised.
 - A metric marked **veto** forces UNSAFE when it is unsafe **or invalid** (sensor failed, stale or out of range). The default veto metric is sky temperature. Non-veto metrics are advisory: they vote with their weights and need a score above 0.5. With no valid data the verdict is UNSAFE.
 - Trend rules force UNSAFE on a rapid humidity rise (`trend_threshold`, %RH/min) or sky temperature rise (`sky_trend_threshold`, degC/min), computed by least squares over real timestamps; with too little data the rule does not fire.
-- Transitions UNSAFE to SAFE wait `delay_to_open_s` (default 1200 s).
+- **Delays.** UNSAFE to SAFE waits `delay_to_open_s` (default 1200 s). SAFE to UNSAFE is a grace period: for `delay_to_close_s` seconds after the conditions turn unsafe the reported verdict stays SAFE (a short blip changes nothing, recovery cancels it); `0` = immediate. **No grace without data:** if the cause is a veto metric that became invalid (sensor failed, stale, no data) or every sensor failed, the verdict is UNSAFE immediately. A valid-but-unsafe veto metric follows the delay.
+- **After a reboot** the first evaluation with valid data sets the verdict directly (all relevant metrics safe -> SAFE, else UNSAFE) without `delay_to_open_s`; the delays only apply to later transitions. Until then the supervisor's 90 s boot grace applies.
 
 **Supervisor (RoofSupervisor, inside the roof task)**
 
@@ -100,7 +101,7 @@ All devices answer the common members `connected` (GET/PUT), `connect`, `disconn
 | ObservingConditions (`observingconditions/0`) | 2 | `averageperiod` (GET, PUT only 0), `temperature`, `humidity`, `pressure`, `dewpoint`, `skytemperature`, `cloudcover`, `skybrightness`, `skyquality`, `rainrate`, `starfwhm`, `windspeed`, `windgust`, `winddirection`, `sensordescription`, `timesincelastupdate`, `refresh` | A property is implemented iff a registered sensor provides it; otherwise NotImplemented. Today: temperature, humidity, pressure, dew point (BME280), sky temperature, cloud cover (MLX90614); sky brightness and sky quality with the TSL2591 enabled. Rain, wind and FWHM are NotImplemented. No valid reading gives ValueNotSet (0x402). `refresh` is NotImplemented. Cloud cover is an uncalibrated estimate (100 + 6 x sky temperature, clamped), SQM is an uncalibrated estimate |
 | Dome (`dome/0`) | 3 | `shutterstatus`, `slewing`, `slaved` (GET, PUT false), `athome`, `atpark`, `azimuth`/`altitude` (NotImplemented), `cansetshutter` (true) and the other `can*` (false), `openshutter`, `closeshutter`, `abortslew`, `slewto*`, `park`, `setpark`, `findhome`, `synctoazimuth` (NotImplemented) | Shutter only. `slewing` is true while Opening/Closing. Refused commands return InvalidOperation (0x40B) with a message (unsafe, not configured, faulted, busy, gate kit cannot stop). `abortslew` is NotSupported on the gate kit. `devicestate`: `ShutterStatus`, `Slewing`, `AtHome`, `AtPark` |
 
-Custom Actions (Dome): `SetSafetyOverride` (parameter `true`/`false`, API key required when set) and `GetSafetyOverride`. Results are strings.
+Custom Actions (Dome): `SetSafetyOverride` (parameter `true`/`false`, API key required when set), `GetSafetyOverride` and `ClearError` (re-derives the roof state from the endstops, can never drive the motor, therefore unauthenticated like OpenShutter/CloseShutter; returns the result code as string). Results are strings.
 
 `ShutterStatus`: 0 Open, 1 Closed, 2 Opening, 3 Closing, 4 Error.
 
@@ -135,13 +136,15 @@ Application routes (web UI):
 | `/` | GET | no | Redirect to `/setup` |
 | `/setup` | GET | no | Web UI (static `/js`, `/css`) |
 | `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | GET | no | Captive-portal probes: redirect to setup in AP mode, 404 otherwise |
-| `/api/hardware` | GET | no | I2C, TSL2591, hostname, interval, SQM offset; `api_key_set`, `ap_password_set`, `config_recovered`, `config_sanitized`, `schema_version` (no secrets) |
-| `/api/hardware` | POST | yes | Update hardware settings; `api_key` (`""` clears), `ap_password` |
+| `/api/hardware` | GET | no | I2C, TSL2591, hostname, `ntp_server`, interval, SQM offset; `time_synced`, `api_key_set`, `ap_password_set`, `config_recovered`, `config_sanitized`, `schema_version` (no secrets) |
+| `/api/hardware` | POST | yes | Update hardware settings (incl. `ntp_server`: hostname/IP, `""` = NTP off, default `pool.ntp.org`); `api_key` (`""` clears), `ap_password` |
 | `/api/safety` | GET | no | Thresholds, weights, veto flags, delays, trend and stale settings |
 | `/api/safety` | POST | yes | Update safety settings |
 | `/api/safety/state` | GET | no | Verdict, per-metric status, trends, timers |
 | `/api/dome` | GET | no | Driver, pins, timing, live state (status, endstops, alarm, effective safety, ...) |
 | `/api/dome` | POST | yes | Update dome settings; `safety_override`; changing `driver_type` needs `confirm_driver_change` and an idle roof; pins/driver apply after reboot |
+| `/api/dome/open`, `/api/dome/close`, `/api/dome/abort` | POST | yes | Roof commands through the same pre-check and queue as Alpaca. 200 `{"success":true,"result":"accepted"\|"noop"}`, 409 `{"success":false,"result":"blocked_by_safety\|hardware_not_configured\|busy\|not_supported\|faulted","error":"..."}` |
+| `/api/dome/clear_error` | POST | yes | Clears a roof Error (state re-derived from the endstops, never moves the roof); same JSON answer |
 | `/api/mqtt` | GET | no | MQTT settings (`password_set`, no password) |
 | `/api/mqtt` | POST | yes | Update MQTT settings (`password` absent = unchanged, `""` = cleared) |
 | `/api/sensors/health` | GET | no | Sensor health and values (`sensors[]` array plus legacy keys) |
@@ -169,7 +172,7 @@ Optional (MQTT tab: broker, port, username, password, topic prefix, publish inte
 | Topic | Retained | Payload |
 |---|---|---|
 | `<prefix>/status` | yes | `online` on connect; `offline` is the **last will** |
-| `<prefix>/state` | yes | `{"isSafe":true,"reason":"..."}` on every change of the safety engine verdict |
+| `<prefix>/state` | yes | `{"isSafe":true,"verdict":"safe","reason":"..."}`: the supervisor's **effective** safety, the same value Alpaca `IsSafe` reports (verdict `safe`/`unsafe`/`unknown`; unknown = boot grace or no verdict yet, `isSafe` false). Published on every change including boot grace end and stale data, and again after an MQTT reconnect |
 | `<prefix>/sensors` | no | Sensor health JSON (same as `/api/sensors/health`), every publish interval |
 | `<prefix>/dome/state` | yes | `{"state":1,"name":"Closed","reason":"..."}` on every roof state change and on alarm raised/cleared (reason `ALARM: ...`) |
 

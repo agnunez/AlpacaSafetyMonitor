@@ -251,6 +251,7 @@ void SettingsManager::writeHardwareJson(JsonObject o, const HardwareConfig& hw)
     o["wifi_led_pin"] = hw.wifi_led_pin;
     o["measure_interval_ms"] = hw.measure_interval_ms;
     o["hostname"] = hw.hostname;
+    o["ntp_server"] = hw.ntp_server;
     o["sqm_offset"] = hw.sqm_offset;
 }
 
@@ -330,6 +331,7 @@ void SettingsManager::readHardwareJson(JsonObjectConst o, HardwareConfig& hw, Se
     rdNum(o, "wifi_led_pin", hw.wifi_led_pin, P, vr);
     rdNum(o, "measure_interval_ms", hw.measure_interval_ms, P, vr);
     rdStr(o, "hostname", hw.hostname, sizeof(hw.hostname), P, vr);
+    rdStr(o, "ntp_server", hw.ntp_server, sizeof(hw.ntp_server), P, vr);
     rdNum(o, "sqm_offset", hw.sqm_offset, P, vr);
     rdStr(o, "ap_password", hw.ap_password, sizeof(hw.ap_password), P, vr);   // secret: only if present
     if (sec && rdStr(o, "api_key", sec->apiKey, sizeof(sec->apiKey), P, vr)) sec->apiKeyPresent = true;
@@ -411,24 +413,55 @@ void SettingsManager::validateCandidate(const Settings& cand, const SecretInput*
     if (sec && sec->apiKeyPresent) settingscore::validateApiKey(sec->apiKey, vr);
 }
 
+Settings SettingsManager::snapshot() const
+{
+    Settings out;
+    portENTER_CRITICAL(&_mux);
+    out = _hasPending ? _pend : _s;
+    portEXIT_CRITICAL(&_mux);
+    return out;
+}
+
 void SettingsManager::commit(const Settings& cand, const SecretInput* sec)
 {
+    portENTER_CRITICAL(&_mux);
+    _pend = cand;
+    if (sec && sec->apiKeyPresent) {          // keep an earlier, not yet applied key change
+        _pendSec.apiKeyPresent = true;
+        memcpy(_pendSec.apiKey, sec->apiKey, sizeof(_pendSec.apiKey));
+    }
+    _hasPending = true;
+    portEXIT_CRITICAL(&_mux);
+}
+
+bool SettingsManager::applyPending(Settings* before)
+{
+    if (!_hasPending) return false;
+    SecretInput sec;
+    portENTER_CRITICAL(&_mux);
+    if (before) *before = _s;
     // Identity never comes from a candidate
     char    uid[sizeof(_s.dome.unique_id)];
     uint8_t lastState = _s.dome.last_state;
     memcpy(uid, _s.dome.unique_id, sizeof(uid));
 
-    _s.hardware = cand.hardware;
-    _s.safety   = cand.safety;
-    _s.mqtt     = cand.mqtt;
-    _s.dome     = cand.dome;
+    _s.hardware = _pend.hardware;
+    _s.safety   = _pend.safety;
+    _s.mqtt     = _pend.mqtt;
+    _s.dome     = _pend.dome;
 
     memcpy(_s.dome.unique_id, uid, sizeof(uid));
     _s.dome.last_state = lastState;
+    sec = _pendSec;
+    _pendSec = SecretInput();
+    _hasPending = false;
+    portEXIT_CRITICAL(&_mux);
 
-    if (sec && sec->apiKeyPresent) setApiKey(sec->apiKey);
+    if (sec.apiKeyPresent) setApiKey(sec.apiKey);
+    memset(&sec, 0, sizeof(sec));
     _secretsDirty = true;       // mqtt password / AP password may have changed
     _savePending = true;
+    return true;
 }
 
 bool SettingsManager::rebootRequired(const Settings& a, const Settings& b)
@@ -456,23 +489,29 @@ bool SettingsManager::rebootRequired(const Settings& a, const Settings& b)
 // ---------------------------------------------------------------------------------------
 void SettingsManager::setApiKey(const char* key)
 {
-    if (!key || key[0] == '\0') {
-        memset(_apiKeyHash, 0, sizeof(_apiKeyHash));
-        _apiKeySet = false;
-    } else {
-        sha256Of(key, _apiKeyHash);
-        _apiKeySet = true;
-    }
+    uint8_t h[32] = {0};
+    bool set = key && key[0] != '\0';
+    if (set) sha256Of(key, h);
+    portENTER_CRITICAL(&_mux);
+    memcpy(_apiKeyHash, h, sizeof(h));
+    _apiKeySet = set;
+    portEXIT_CRITICAL(&_mux);
     _secretsDirty = true;
 }
 
 bool SettingsManager::verifyApiKey(const char* candidate, size_t len) const
 {
-    if (!_apiKeySet) return false;
+    uint8_t stored[32];
+    bool set;
+    portENTER_CRITICAL(&_mux);
+    set = _apiKeySet;
+    memcpy(stored, _apiKeyHash, sizeof(stored));
+    portEXIT_CRITICAL(&_mux);
+    if (!set) return false;
     uint8_t h[32];
     // hash exactly `len` bytes (the candidate may not be NUL terminated at len)
     mbedtls_sha256_ret((const unsigned char*)candidate, len, h, 0);
-    return settingscore::constTimeEqual(h, _apiKeyHash, sizeof(h));
+    return settingscore::constTimeEqual(h, stored, sizeof(h));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -821,12 +860,13 @@ String SettingsManager::exportAllAsJson()
     JsonObject root = doc.to<JsonObject>();
     root["schema_version"] = kSettingsSchemaVersion;
     root["secrets_included"] = false;       // WiFi passwords, MQTT password, API key, AP password
-    writeHardwareJson(root.createNestedObject("hardware"), _s.hardware);
+    const Settings cur = snapshot();        // consistent copy (called from the async task)
+    writeHardwareJson(root.createNestedObject("hardware"), cur.hardware);
     JsonObject dm = root.createNestedObject("dome");
-    writeDomeJson(dm, _s.dome);
-    dm["unique_id"] = _s.dome.unique_id;    // informational only: never imported
-    writeSafetyJson(root.createNestedObject("safety"), _s.safety);
-    writeMqttJson(root.createNestedObject("mqtt"), _s.mqtt);
+    writeDomeJson(dm, cur.dome);
+    dm["unique_id"] = cur.dome.unique_id;   // informational only: never imported
+    writeSafetyJson(root.createNestedObject("safety"), cur.safety);
+    writeMqttJson(root.createNestedObject("mqtt"), cur.mqtt);
 
     WiFiCredential creds[MAX_WIFI_NETWORKS];
     uint8_t count = 0;
@@ -845,7 +885,7 @@ String SettingsManager::exportAllAsJson()
 
 bool SettingsManager::parseImport(JsonObjectConst root, ImportPlan& plan, ValidationResult& vr)
 {
-    plan.cand = _s;
+    plan.cand = snapshot();
     plan.secrets = SecretInput();
     plan.wifiCount = 0;
     plan.wifiPresent = false;

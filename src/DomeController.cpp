@@ -13,17 +13,6 @@ static const uint32_t ROOF_WDT_TIMEOUT_S  = 5;
 static const int      CMD_QUEUE_DEPTH     = 8;
 static const int      EVT_QUEUE_DEPTH     = 24;
 
-static const char* statusName(ShutterStatus s)
-{
-    switch (s) {
-        case ShutterStatus::Open:    return "Open";
-        case ShutterStatus::Closed:  return "Closed";
-        case ShutterStatus::Opening: return "Opening";
-        case ShutterStatus::Closing: return "Closing";
-        default:                     return "Error";
-    }
-}
-
 const char* DomeController::causeName(ErrorCause c)
 {
     switch (c) {
@@ -133,7 +122,7 @@ bool DomeController::begin()
     publish(_bootMs);
 
     Serial.printf("# DomeController: driver=%s, boot state = %d (%s) [%s], previous hint=%d, uid=%s\n",
-                  _driver->name(), (int)_sm->status(), statusName(_sm->status()),
+                  _driver->name(), (int)_sm->status(), shutterStatusName(_sm->status()),
                   _sm->lastReason(), (int)cfg.last_state, cfg.unique_id);
 
     // 4) task watchdog: IDF 4.4 has ONE global TWDT timeout. Arduino already initialises it

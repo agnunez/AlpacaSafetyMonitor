@@ -106,7 +106,7 @@ $.widget('jsnook.jsonFormer', {
                  *
                  * @type String
                  */
-                var statement = 'newObj' + propertyChain + ' = ' + (typeof(val) == "string"? '"' + val + '"' : val);
+                var statement = 'newObj' + propertyChain + ' = ' + (typeof(val) == "string"? JSON.stringify(val) : val);
                 eval(statement);
             }
         }
@@ -165,7 +165,7 @@ $.widget('jsnook.jsonFormer', {
                             innerContainer = $(box).find('.json-form-inner');
                         } else {
                             box = $(self.options.objectTemplate);
-                            $(box).find('#title').html("<H5>"+key+"</H5>");
+                            $(box).find('#title').empty().append($("<H5></H5>").text(key));
                             innerContainer = $(box).find('.json-form-inner');
                         }
                         $(container).append(box);

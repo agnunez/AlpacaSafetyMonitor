@@ -69,3 +69,44 @@ struct RoofParams {
     bool     button_close_enabled = false;
     bool     button_stop_enabled  = false;
 };
+
+// Single name table for the ASCOM ShutterStatus values (REST, MQTT, Alpaca setup page, logs)
+inline const char* shutterStatusName(ShutterStatus s)
+{
+    switch (s) {
+        case ShutterStatus::Open:    return "Open";
+        case ShutterStatus::Closed:  return "Closed";
+        case ShutterStatus::Opening: return "Opening";
+        case ShutterStatus::Closing: return "Closing";
+        case ShutterStatus::Error:   return "Error";
+    }
+    return "Unknown";
+}
+
+// Machine readable result of a roof command (REST JSON "result")
+inline const char* domeCommandResultName(DomeCommandResult r)
+{
+    switch (r) {
+        case DomeCommandResult::Accepted:              return "accepted";
+        case DomeCommandResult::NoOp:                  return "noop";
+        case DomeCommandResult::BlockedBySafety:       return "blocked_by_safety";
+        case DomeCommandResult::HardwareNotConfigured: return "hardware_not_configured";
+        case DomeCommandResult::Busy:                  return "busy";
+        case DomeCommandResult::NotSupported:          return "not_supported";
+        case DomeCommandResult::Faulted:               return "faulted";
+    }
+    return "unknown";
+}
+
+// Human readable refusal text; nullptr when the command was accepted / was a no-op
+inline const char* domeCommandResultMessage(DomeCommandResult r)
+{
+    switch (r) {
+        case DomeCommandResult::BlockedBySafety:       return "Unsafe conditions; opening blocked";
+        case DomeCommandResult::HardwareNotConfigured: return "Dome hardware not configured";
+        case DomeCommandResult::Faulted:               return "Roof fault, both endstops active or STOP pressed";
+        case DomeCommandResult::Busy:                  return "Roof busy";
+        case DomeCommandResult::NotSupported:          return "gate driver cannot stop mid-travel";
+        default:                                       return nullptr;
+    }
+}

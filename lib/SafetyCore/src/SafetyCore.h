@@ -33,6 +33,8 @@ struct AggregateResult {
     uint8_t activeCount;  // enabled metrics
     uint8_t validCount;   // enabled metrics that are valid
     bool    vetoTripped;  // an enabled veto metric was unsafe or invalid
+    bool    noData;       // no enabled metric / none valid / an enabled veto metric is INVALID
+                          // (sensor failed, stale or no data): "no data => no grace period"
 };
 
 // Rules:
@@ -45,6 +47,50 @@ struct AggregateResult {
 AggregateResult aggregate(const MetricInput* metrics, size_t n);
 
 float clampWeight(float w);
+
+// ---------------------------------------------------------------------------
+// Verdict transition delays (delay_to_close_s / delay_to_open_s)
+//
+//   Safe --(!safe)--> TransitioningToUnsafe --(delay elapsed)--> Unsafe
+//   Unsafe --(safe)--> TransitioningToSafe  --(delay elapsed)--> Safe
+//
+// The REPORTED verdict (reportsSafe) is SAFE while Safe and while TransitioningToUnsafe: the
+// close delay is a grace period during which the observatory still reports safe. Exceptions:
+//  - the conditions turned unsafe because of missing data (noData: a veto metric invalid, or no
+//    valid sensor at all) -> Unsafe immediately, no grace;
+//  - a delay <= 0 (or NaN) means immediate.
+// A re-safe during TransitioningToUnsafe cancels the transition; a !safe during
+// TransitioningToSafe falls back to Unsafe. Opening is never reported earlier than the open delay.
+// The FIRST evaluation with data (noData == false) after boot initialises the state directly
+// (safe -> Safe, else Unsafe) without any delay, so a reboot does not need delay_to_open_s again.
+// ---------------------------------------------------------------------------
+enum class TransitionState : uint8_t {
+    Safe,
+    Unsafe,
+    TransitioningToSafe,
+    TransitioningToUnsafe
+};
+
+struct TransitionInput {
+    bool  instantSafe;      // verdict of this cycle (aggregate && no trend rule firing)
+    bool  noData;           // AggregateResult::noData (only meaningful when !instantSafe)
+    float deltaS;           // seconds since the previous step
+    float delayToOpenS;
+    float delayToCloseS;
+};
+
+struct TransitionTracker {
+    TransitionState state = TransitionState::Unsafe;   // unsafe until proven otherwise
+    float timeToOpenS  = 0.0f;                          // remaining, valid while TransitioningToSafe
+    float timeToCloseS = 0.0f;                          // remaining, valid while TransitioningToUnsafe
+    bool  initialized  = false;                         // first evaluation with data done
+
+    // Returns true when the state changed
+    bool step(const TransitionInput& in);
+    bool reportsSafe() const {
+        return state == TransitionState::Safe || state == TransitionState::TransitioningToUnsafe;
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Hysteresis with arm/disarm normalisation

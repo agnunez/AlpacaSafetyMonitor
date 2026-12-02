@@ -23,6 +23,7 @@ void settingsApplyDefaults(Settings& s)
     hw.wifi_led_pin = DEFAULT_WIFI_LED_PIN;
     hw.measure_interval_ms = DEFAULT_MEASURE_INTERVAL_MS;
     copyStr(hw.hostname, sizeof(hw.hostname), DEFAULT_HOSTNAME);
+    copyStr(hw.ntp_server, sizeof(hw.ntp_server), DEFAULT_NTP_SERVER);
     hw.sqm_offset = DEFAULT_SQM_OFFSET;
     hw.ap_password[0] = '\0';
 

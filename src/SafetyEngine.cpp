@@ -25,59 +25,18 @@ void SafetyEngine::update(unsigned long deltaMs)
     // Determine instantaneous safety verdict
     bool instantSafe = _aggregateSafe && !_trendForceUnsafe();
 
-    // Re-read timing config each cycle so live changes take effect
+    // Re-read timing config each cycle so live changes take effect. The delay logic itself
+    // (grace period, no grace on lost data, first evaluation initialises) lives in SafetyCore.
     const SafetyConfig& cfg = _settings.safety();
-    float deltaSec = deltaMs / 1000.0f;
-
-    // 4. State machine with transition delays
-    switch (_state) {
-        case SafetyState::SAFE:
-            if (!instantSafe) {
-                _timeToCloseS = cfg.delay_to_close_s;
-                _state = SafetyState::TRANSITIONING_TO_UNSAFE;
-                Serial.println(F("# SafetyEngine: SAFE -> TRANSITIONING_TO_UNSAFE"));
-            }
-            break;
-
-        case SafetyState::UNSAFE:
-            if (instantSafe) {
-                _timeToOpenS = cfg.delay_to_open_s;
-                _state = SafetyState::TRANSITIONING_TO_SAFE;
-                Serial.println(F("# SafetyEngine: UNSAFE -> TRANSITIONING_TO_SAFE"));
-            }
-            break;
-
-        case SafetyState::TRANSITIONING_TO_SAFE:
-            if (!instantSafe) {
-                // Conditions reverted -- abort transition
-                _timeToOpenS = 0.0f;
-                _state = SafetyState::UNSAFE;
-                Serial.println(F("# SafetyEngine: TRANSITIONING_TO_SAFE aborted -> UNSAFE"));
-            } else {
-                _timeToOpenS -= deltaSec;
-                if (_timeToOpenS <= 0.0f) {
-                    _timeToOpenS = 0.0f;
-                    _state = SafetyState::SAFE;
-                    Serial.println(F("# SafetyEngine: Transition complete -> SAFE"));
-                }
-            }
-            break;
-
-        case SafetyState::TRANSITIONING_TO_UNSAFE:
-            if (instantSafe) {
-                // Conditions recovered -- abort transition
-                _timeToCloseS = 0.0f;
-                _state = SafetyState::SAFE;
-                Serial.println(F("# SafetyEngine: TRANSITIONING_TO_UNSAFE aborted -> SAFE"));
-            } else {
-                _timeToCloseS -= deltaSec;
-                if (_timeToCloseS <= 0.0f) {
-                    _timeToCloseS = 0.0f;
-                    _state = SafetyState::UNSAFE;
-                    Serial.println(F("# SafetyEngine: Transition complete -> UNSAFE"));
-                }
-            }
-            break;
+    safetycore::TransitionInput in;
+    in.instantSafe   = instantSafe;
+    in.noData        = _noData;
+    in.deltaS        = deltaMs / 1000.0f;
+    in.delayToOpenS  = cfg.delay_to_open_s;
+    in.delayToCloseS = cfg.delay_to_close_s;
+    SafetyState before = _trk.state;
+    if (_trk.step(in)) {
+        Serial.printf("# SafetyEngine: %s -> %s\n", stateToString(before), stateToString(_trk.state));
     }
 
     // Publish lock-free snapshot (Unknown until at least one sensor produced valid data)
@@ -85,8 +44,8 @@ void SafetyEngine::update(unsigned long deltaMs)
         bool haveData = (_snapVerdict.load(std::memory_order_acquire) != (uint8_t)SafetyVerdict::Unknown) ||
                         _anyValid;
         if (haveData) {
-            _snapVerdict.store((uint8_t)(_state == SafetyState::SAFE ? SafetyVerdict::Safe
-                                                                     : SafetyVerdict::Unsafe),
+            _snapVerdict.store((uint8_t)(_trk.reportsSafe() ? SafetyVerdict::Safe
+                                                                    : SafetyVerdict::Unsafe),
                                std::memory_order_release);
         }
         _snapUpdatedMs.store((uint32_t)millis(), std::memory_order_release);
@@ -181,6 +140,7 @@ void SafetyEngine::_computeAggregate()
     _aggregateScore = r.score;
     _aggregateSafe  = r.safe;
     _vetoTripped    = r.vetoTripped;
+    _noData         = r.noData;
 }
 
 // ---------------------------------------------------------------------------
@@ -248,8 +208,8 @@ void SafetyEngine::statusJson(JsonObject& root) const
     };
     static const char* const names[METRIC_COUNT] = { "temperature", "sky_temp", "humidity", "dew_margin" };
 
-    root[F("state")] = stateToString(_state);
-    root[F("is_safe")] = isSafe();
+    root[F("state")] = stateToString(_trk.state);
+    root[F("is_safe")] = isSafe();      // engine verdict as reported (grace period counts as safe)
     root[F("aggregate_score")] = _aggregateScore;
 
     SafetySnapshot snap = snapshot();
@@ -288,8 +248,8 @@ void SafetyEngine::statusJson(JsonObject& root) const
 
     // Timers
     JsonObject timers = root.createNestedObject(F("timers"));
-    timers[F("time_to_open_s")]  = _timeToOpenS;
-    timers[F("time_to_close_s")] = _timeToCloseS;
+    timers[F("time_to_open_s")]  = _trk.timeToOpenS;
+    timers[F("time_to_close_s")] = _trk.timeToCloseS;
 }
 
 // ---------------------------------------------------------------------------
@@ -298,10 +258,10 @@ void SafetyEngine::statusJson(JsonObject& root) const
 const char* SafetyEngine::stateToString(SafetyState s)
 {
     switch (s) {
-        case SafetyState::SAFE:                     return "SAFE";
-        case SafetyState::UNSAFE:                   return "UNSAFE";
-        case SafetyState::TRANSITIONING_TO_SAFE:    return "TRANSITIONING_TO_SAFE";
-        case SafetyState::TRANSITIONING_TO_UNSAFE:  return "TRANSITIONING_TO_UNSAFE";
+        case SafetyState::Safe:                  return "SAFE";
+        case SafetyState::Unsafe:                return "UNSAFE";
+        case SafetyState::TransitioningToSafe:   return "TRANSITIONING_TO_SAFE";
+        case SafetyState::TransitioningToUnsafe: return "TRANSITIONING_TO_UNSAFE";
         default:                                    return "UNKNOWN";
     }
 }

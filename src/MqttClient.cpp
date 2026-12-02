@@ -79,16 +79,18 @@ bool MqttClient::_publish(const char* topic, const char* payload, size_t len, bo
     return ok;
 }
 
-void MqttClient::publishSafetyState(bool isSafe, const char* reason)
+void MqttClient::publishSafetyState(bool isSafe, const char* verdict, const char* reason)
 {
     if (!_ready()) return;
 
     char topic[128];
     _topic(topic, sizeof(topic), "state");
 
+    // Same value as Alpaca IsSafe: the supervisor's EFFECTIVE safety (verdict + staleness + boot grace)
     StaticJsonDocument<256> doc;
-    doc["isSafe"] = isSafe;
-    doc["reason"] = reason ? reason : "";   // ArduinoJson escapes the string
+    doc["isSafe"]  = isSafe;
+    doc["verdict"] = verdict ? verdict : "unknown";   // safe | unsafe | unknown
+    doc["reason"]  = reason ? reason : "";            // ArduinoJson escapes the string
 
     char payload[256];
     size_t len = serializeJson(doc, payload, sizeof(payload));
@@ -104,34 +106,6 @@ void MqttClient::publishSensorValues(const char* json)
     _publish(topic, json, strlen(json), false);
 }
 
-void MqttClient::publishSensorFailure(const char* sensorName, bool failed)
-{
-    if (!_ready()) return;
-
-    char suffix[96];
-    snprintf(suffix, sizeof(suffix), "sensors/%s/health", sensorName ? sensorName : "unknown");
-    char topic[192];
-    _topic(topic, sizeof(topic), suffix);
-
-    StaticJsonDocument<64> doc;
-    doc["failed"] = failed;
-    char payload[64];
-    size_t len = serializeJson(doc, payload, sizeof(payload));
-    _publish(topic, payload, len, true);
-}
-
-const char* MqttClient::domeStateName(int state)
-{
-    switch (state) {
-        case 0: return "Open";
-        case 1: return "Closed";
-        case 2: return "Opening";
-        case 3: return "Closing";
-        case 4: return "Error";
-        default: return "Unknown";
-    }
-}
-
 void MqttClient::publishDomeState(int state, const char* reason)
 {
     if (!_ready()) return;
@@ -141,7 +115,7 @@ void MqttClient::publishDomeState(int state, const char* reason)
 
     StaticJsonDocument<256> doc;
     doc["state"]  = state;
-    doc["name"]   = domeStateName(state);
+    doc["name"]   = shutterStatusName((ShutterStatus)state);
     doc["reason"] = reason ? reason : "";
 
     char payload[256];
