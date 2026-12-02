@@ -101,7 +101,19 @@
 
 // Trend analysis
 #define DEFAULT_TREND_WINDOW_S  300.0f   // 5-minute window
-#define DEFAULT_TREND_THRESHOLD 5.0f     // units/min rate that triggers unsafe
+#define DEFAULT_TREND_THRESHOLD 5.0f     // %RH/min humidity rise that triggers unsafe
+#define DEFAULT_SKY_TREND_THRESHOLD 1.0f // degC/min sky temperature rise that triggers unsafe
+
+// Sensor data freshness: a reading is stale after max(STALE_MIN_MS, FACTOR x measure interval)
+#define DEFAULT_STALE_MIN_MS          60000
+#define DEFAULT_STALE_INTERVAL_FACTOR 3
+
+// TSL2591 sky quality (SQM) calibration offset, mag/arcsec^2
+#define DEFAULT_SQM_OFFSET      0.0f
+
+// Setup access point password (WPA2, >= 8 chars; "" = open AP). Applied on FRESH devices only;
+// devices migrated from v1 keep an open AP so existing users are not locked out.
+#define DEFAULT_AP_PASSWORD     "alpaca-setup"
 
 // MQTT defaults
 #define DEFAULT_MQTT_PORT       1883

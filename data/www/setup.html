@@ -37,6 +37,7 @@
             </ul>
         </div>
         <div class="card-body">
+            <div id="sec-banner"></div>
             <div class="tab-content">
 
                 <!-- STATUS TAB -->
@@ -121,6 +122,21 @@
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Measure Interval (ms)</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="hw-interval" min="3000"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">SQM calibration offset (mag/arcsec&sup2;)</label>
+                            <div class="col-sm-8"><input type="number" step="any" class="form-control form-control-sm" id="hw-sqm-offset" min="-20" max="20"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Setup AP password <span class="small text-muted">(<span id="hw-appw-state">?</span>)</span></label>
+                            <div class="col-sm-8">
+                                <input type="password" class="form-control form-control-sm" id="hw-appw" maxlength="63" autocomplete="new-password" placeholder="leave empty to keep current">
+                                <div class="custom-control custom-checkbox mt-1">
+                                    <input type="checkbox" class="custom-control-input" id="hw-appw-clear">
+                                    <label class="custom-control-label" for="hw-appw-clear">Open setup AP (no password)</label>
+                                </div>
+                                <small class="text-muted">8..63 characters. Applies the next time the setup access point starts.</small>
+                            </div>
                         </div>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">API key <span class="small text-muted">(<span id="hw-apikey-state">?</span>)</span></label>
@@ -376,7 +392,13 @@
                         </div>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Password</label>
-                            <div class="col-sm-8"><input type="password" class="form-control form-control-sm" id="mqtt-pass"></div>
+                            <div class="col-sm-8">
+                                <input type="password" class="form-control form-control-sm" id="mqtt-pass" autocomplete="new-password" placeholder="leave empty to keep current">
+                                <div class="custom-control custom-checkbox mt-1">
+                                    <input type="checkbox" class="custom-control-input" id="mqtt-pass-clear">
+                                    <label class="custom-control-label" for="mqtt-pass-clear">Clear stored password (<span id="mqtt-pass-state">?</span>)</label>
+                                </div>
+                            </div>
                         </div>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Topic Prefix</label>
@@ -397,22 +419,43 @@
                     <div class="mb-3">
                         <strong>Current Version:</strong> <span id="ota-version">loading...</span>
                     </div>
+                    <p class="text-muted small">Refused while the roof is moving. The device reboots after a successful update. The API key (if set) is required.</p>
                     <div class="form-group">
-                        <label>Upload Firmware (.bin)</label>
+                        <label>Firmware image (firmware.bin)</label>
                         <input type="file" class="form-control-file" id="ota-file" accept=".bin">
                     </div>
-                    <div class="progress mb-2" style="display:none" id="ota-progress-bar">
+                    <div class="form-group">
+                        <label class="small">MD5 of the image (optional, 32 hex characters)</label>
+                        <input type="text" class="form-control form-control-sm" id="ota-md5" maxlength="32" placeholder="optional">
+                    </div>
+                    <button class="btn btn-danger btn-sm" onclick="AlpacaApp.uploadFirmware()">Upload &amp; Flash firmware</button>
+                    <hr>
+                    <h5>Filesystem Update</h5>
+                    <div class="alert alert-info py-1 small">
+                        Replacing the filesystem image (spiffs.bin) keeps your settings: <code>/config.json</code> and the Alpaca
+                        device names are saved before and restored after the update. WiFi networks, API key, passwords and the dome
+                        identity live in NVS and are not touched. Exporting a backup first is still recommended.
+                    </div>
+                    <div class="form-group">
+                        <label>Filesystem image (spiffs.bin)</label>
+                        <input type="file" class="form-control-file" id="ota-fs-file" accept=".bin">
+                    </div>
+                    <div class="form-group">
+                        <label class="small">MD5 of the image (optional, 32 hex characters)</label>
+                        <input type="text" class="form-control form-control-sm" id="ota-fs-md5" maxlength="32" placeholder="optional">
+                    </div>
+                    <button class="btn btn-danger btn-sm" onclick="AlpacaApp.uploadFilesystem()">Upload &amp; Flash filesystem</button>
+                    <div class="progress mt-3 mb-2" style="display:none" id="ota-progress-bar">
                         <div class="progress-bar" role="progressbar" style="width: 0%">0%</div>
                     </div>
                     <div id="ota-status" class="mb-2"></div>
-                    <button class="btn btn-danger btn-sm" onclick="AlpacaApp.uploadFirmware()">Upload & Flash</button>
                 </div>
 
                 <!-- BACKUP TAB -->
                 <div class="tab-pane fade" id="tab-backup">
                     <h5>Settings Backup & Restore</h5>
                     <div class="mb-3">
-                        <p>Export all settings (hardware, safety, dome, MQTT, WiFi) as a JSON file.</p>
+                        <p>Export all settings (hardware, safety, dome, MQTT, WiFi network names) as a JSON file. Secrets (WiFi passwords, MQTT password, API key, AP password) are <strong>not</strong> included; stored values are kept on import unless the file provides new ones.</p>
                         <button class="btn btn-primary btn-sm" onclick="AlpacaApp.exportSettings()">Export Settings</button>
                     </div>
                     <hr>

@@ -111,7 +111,7 @@ int selectProvider(const ProviderInfo* list, size_t n, Measurement m, uint32_t m
 // ---------------------------------------------------------------------------
 // Sky quality
 // ---------------------------------------------------------------------------
-constexpr float kSqmCalibrationOffset = 0.0f;   // becomes a setting in P3
+// The calibration offset is a runtime setting (hardware.sqm_offset), passed to sqmFromLux().
 
 // mag/arcsec^2 = log10(lux/108000) / -0.4 + offset. NaN for lux <= 0, non-finite or saturated.
 float sqmFromLux(float lux, float offset, bool saturated = false);

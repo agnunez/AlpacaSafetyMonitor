@@ -71,10 +71,8 @@ public:
     // True when the metric has fresh, valid sensor data (not failed, not stale)
     bool metricValid(MetricIndex idx) const { return _metricValid[idx]; }
 
-    // Tunables not (yet) in SettingsManager -- candidates for configuration
-    static constexpr float         kTrendThresholdCPerMin = 1.0f;     // sky rise, degC per minute
-    static constexpr unsigned long kStaleMinMs            = 60000UL;  // stale after max(this, 3x interval)
-    static constexpr unsigned long kStaleIntervalFactor   = 3;
+    // Sky-rise / stale-data tunables are runtime settings (SafetyConfig: sky_trend_threshold,
+    // stale_min_ms, stale_interval_factor).
 
     // Convert state enum to string
     static const char* stateToString(SafetyState s);

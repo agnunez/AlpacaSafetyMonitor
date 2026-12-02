@@ -73,8 +73,7 @@ bool DomeController::begin()
     _cmdQ = xQueueCreate(CMD_QUEUE_DEPTH, sizeof(RoofCmd));
     _evtQ = xQueueCreate(EVT_QUEUE_DEPTH, sizeof(RoofEvent));
 
-    // Load cached settings & generate UID if needed (also creates NVS namespace)
-    _settings.loadDomeFromNVS();
+    // Settings (incl. dome config + identity) were loaded by SettingsManager::begin()
     const DomeConfig& cfg = _settings.dome();
 
     _runningType = (cfg.driver_type == 1) ? DriverType::HBridge

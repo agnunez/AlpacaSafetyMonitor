@@ -10,7 +10,6 @@
 #include "MqttClient.h"
 #include "OTAHandler.h"
 #include "ApiAuth.h"
-#include "PinValidation.h"
 
 #include "AlpacaServer.h"
 #include "SafetyMonitorDevice.h"
@@ -34,7 +33,42 @@ DomeDevice dome(domeController);
 
 unsigned long lastUpdate = 0;
 bool previousSafe = false;
-static volatile bool i2cReconfigPending = false;   // set by /api/hardware POST
+static volatile bool i2cReconfigPending = false;   // set by /api/hardware POST and settings import
+
+using settingscore::ValidationResult;
+
+static void sendError(AsyncWebServerRequest* request, int code, const char* msg)
+{
+    DynamicJsonDocument d(256);
+    d["error"] = msg;
+    String out;
+    serializeJson(d, out);
+    request->send(code, "application/json", out);
+}
+
+// HTTP 400 {"error":"validation failed","fields":[{"field":"...","message":"..."}]}
+static void sendValidationError(AsyncWebServerRequest* request, const ValidationResult& vr)
+{
+    DynamicJsonDocument d(3072);
+    d["error"] = "validation failed";
+    JsonArray fields = d.createNestedArray("fields");
+    size_t n = 0;
+    for (const auto& e : vr.errors()) {
+        if (++n > 24) break;                      // keep the response bounded
+        JsonObject f = fields.createNestedObject();
+        f["field"] = e.field.c_str();             // vr outlives the serialization below
+        f["message"] = e.message.c_str();
+    }
+    String out;
+    serializeJson(d, out);
+    request->send(400, "application/json", out);
+}
+
+static bool i2cChanged(const HardwareConfig& a, const HardwareConfig& b)
+{
+    return a.i2c_sda != b.i2c_sda || a.i2c_scl != b.i2c_scl ||
+           a.bme280_addr != b.bme280_addr || a.mlx90614_addr != b.mlx90614_addr;
+}
 
 // Runs in loop(): the only place that persists roof state and talks to MQTT
 static void handleRoofEvent(const RoofEvent& ev)
@@ -80,16 +114,20 @@ void setup()
 
     // Start ASCOM Alpaca server
     alpacaServer.begin(ALPACA_UDP_PORT, ALPACA_TCP_PORT);
-    alpacaServer.setAuthHook([](AsyncWebServerRequest* request) { return apiAuthorized(request); });
+    // The hook answers 401 / 429 itself
+    alpacaServer.setAuthHook([](AsyncWebServerRequest* request) { return apiRequireAuth(request); });
 
     // Register WiFi and OTA endpoints on the web server
     wifiManager.registerEndpoints(alpacaServer.getServerTCP());
-    otaHandler.registerEndpoints(alpacaServer.getServerTCP());
+    otaHandler.registerEndpoints(alpacaServer.getServerTCP(), []() {
+        RoofSnapshot rs = domeController.snapshot();
+        return rs.moving || rs.status == ShutterStatus::Opening || rs.status == ShutterStatus::Closing;
+    });
 
     // --- Register REST API endpoints for web UI ---
     AsyncWebServer* srv = alpacaServer.getServerTCP();
 
-    // Settings export/import
+    // Settings export (no secrets)
     srv->on("/api/settings/export", HTTP_GET, [](AsyncWebServerRequest *request) {
         if (!apiRequireAuth(request)) return;
         String json = settings.exportAllAsJson();
@@ -98,15 +136,25 @@ void setup()
         request->send(response);
     });
 
+    // Settings import: everything is parsed + validated first; nothing is applied on error.
+    // The SPIFFS write happens later from loop() (SettingsManager::service()).
     AsyncCallbackJsonWebHandler* importHandler = new AsyncCallbackJsonWebHandler("/api/settings/import", [](AsyncWebServerRequest *request, JsonVariant& json) {
         if (!apiRequireAuth(request)) return;
-        String jsonStr;
-        serializeJson(json, jsonStr);
-        if (settings.importFromJson(jsonStr)) {
-            request->send(200, "application/json", F("{\"success\":true}"));
-        } else {
-            request->send(400, "application/json", F("{\"success\":false,\"error\":\"Invalid config\"}"));
+        if (!json.is<JsonObject>()) { sendError(request, 400, "expected a JSON object"); return; }
+        Settings before = settings.snapshot();
+        ImportPlan plan;
+        ValidationResult vr;
+        if (!settings.parseImport(json.as<JsonObjectConst>(), plan, vr)) {
+            sendValidationError(request, vr);
+            return;
         }
+        settings.applyImport(plan);
+        if (plan.wifiPresent) wifiManager.replaceCredentials(plan.wifi, plan.wifiCount);
+        domeController.reloadTimeoutsFromSettings();   // timing applies live, pins/driver after reboot
+        if (i2cChanged(before.hardware, plan.cand.hardware)) i2cReconfigPending = true;
+        bool reboot = SettingsManager::rebootRequired(before, plan.cand);
+        request->send(200, "application/json", reboot ? F("{\"success\":true,\"reboot_required\":true}")
+                                                      : F("{\"success\":true,\"reboot_required\":false}"));
     });
     srv->addHandler(importHandler);
 
@@ -125,20 +173,18 @@ void setup()
         request->send(200, "application/json", out);
     });
 
-    // Hardware config GET
+    // Hardware config GET (secrets are never returned, only whether they are set)
     srv->on("/api/hardware", HTTP_GET, [](AsyncWebServerRequest *request) {
-        DynamicJsonDocument doc(512);
+        DynamicJsonDocument doc(1536);
         JsonObject root = doc.to<JsonObject>();
-        const HardwareConfig& hw = settings.hardware();
-        root["hostname"] = hw.hostname;
-        root["i2c_sda"] = hw.i2c_sda;
-        root["i2c_scl"] = hw.i2c_scl;
-        root["bme280_addr"] = hw.bme280_addr;
-        root["mlx90614_addr"] = hw.mlx90614_addr;
-        root["tsl2591_enabled"] = hw.tsl2591_enabled;
-        root["wifi_led_pin"] = hw.wifi_led_pin;
-        root["measure_interval_ms"] = hw.measure_interval_ms;
-        root["api_key_set"] = (hw.api_key[0] != '\0');   // never expose the key itself
+        SettingsManager::writeHardwareJson(root, settings.hardware());
+        root["api_key_set"] = settings.apiKeySet();
+        root["ap_password_set"] = (settings.hardware().ap_password[0] != '\0');
+        root["config_recovered"] = settings.configRecovered();
+        JsonArray san = root.createNestedArray("config_sanitized");   // invalid stored values replaced at boot
+        size_t sn = 0;
+        for (const std::string& f : settings.configSanitized()) { if (++sn > 24) break; san.add(f.c_str()); }
+        root["schema_version"] = kSettingsSchemaVersion;
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
@@ -147,36 +193,20 @@ void setup()
     // Hardware config POST
     AsyncCallbackJsonWebHandler* hwHandler = new AsyncCallbackJsonWebHandler("/api/hardware", [](AsyncWebServerRequest *request, JsonVariant& json) {
         if (!apiRequireAuth(request)) return;
-        HardwareConfig& hw = settings.hardware();
-        JsonObject obj = json.as<JsonObject>();
-        if (obj.containsKey("api_key")) {
-            const char* k = obj["api_key"] | "";
-            if (strlen(k) > sizeof(hw.api_key) - 1) {
-                request->send(400, "application/json", F("{\"error\":\"api_key too long (max 32)\"}"));
-                return;
-            }
-            strlcpy(hw.api_key, k, sizeof(hw.api_key));   // "" clears
-        }
-        const char* h = obj["hostname"];
-        if (h) strlcpy(hw.hostname, h, sizeof(hw.hostname));
-        const int8_t  oldSda = hw.i2c_sda, oldScl = hw.i2c_scl;
-        const uint8_t oldBme = hw.bme280_addr, oldMlx = hw.mlx90614_addr;
-        hw.i2c_sda = obj["i2c_sda"] | hw.i2c_sda;
-        hw.i2c_scl = obj["i2c_scl"] | hw.i2c_scl;
-        hw.bme280_addr = obj["bme280_addr"] | hw.bme280_addr;
-        hw.mlx90614_addr = obj["mlx90614_addr"] | hw.mlx90614_addr;
-        const bool oldTsl = hw.tsl2591_enabled;
-        hw.tsl2591_enabled = obj["tsl2591_enabled"] | hw.tsl2591_enabled;
-        const bool rebootRequired = (hw.tsl2591_enabled != oldTsl);   // registry is built once at boot
-        if (hw.i2c_sda != oldSda || hw.i2c_scl != oldScl ||
-            hw.bme280_addr != oldBme || hw.mlx90614_addr != oldMlx) {
-            i2cReconfigPending = true;   // applied from loop(), never from the async task
-        }
-        hw.wifi_led_pin = obj["wifi_led_pin"] | hw.wifi_led_pin;
-        hw.measure_interval_ms = obj["measure_interval_ms"] | hw.measure_interval_ms;
-        settings.saveSettings();
-        request->send(200, "application/json", rebootRequired ? F("{\"success\":true,\"reboot_required\":true}")
-                                                              : F("{\"success\":true}"));
+        if (!json.is<JsonObject>()) { sendError(request, 400, "expected a JSON object"); return; }
+        Settings before = settings.snapshot();
+        Settings cand = before;
+        SecretInput sec;
+        ValidationResult vr;
+        SettingsManager::readHardwareJson(json.as<JsonObjectConst>(), cand.hardware, &sec, vr);
+        SettingsManager::validateCandidate(cand, &sec, vr);
+        if (!vr.ok()) { sendValidationError(request, vr); return; }
+
+        settings.commit(cand, &sec);
+        if (i2cChanged(before.hardware, cand.hardware)) i2cReconfigPending = true;   // applied from loop()
+        bool reboot = SettingsManager::rebootRequired(before, cand);
+        request->send(200, "application/json", reboot ? F("{\"success\":true,\"reboot_required\":true}")
+                                                      : F("{\"success\":true}"));
     });
     srv->addHandler(hwHandler);
 
@@ -184,25 +214,7 @@ void setup()
     srv->on("/api/safety", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(1536);
         JsonObject root = doc.to<JsonObject>();
-        const SafetyConfig& sf = settings.safety();
-
-        auto writeThreshold = [](JsonObject& parent, const char* name, const SafetyThreshold& t) {
-            JsonObject obj = parent.createNestedObject(name);
-            obj["arm"] = t.arm_value;
-            obj["disarm"] = t.disarm_value;
-            obj["weight"] = t.weight;
-            obj["enabled"] = t.enabled;
-            obj["veto"] = t.veto;
-        };
-        writeThreshold(root, "temperature", sf.temperature);
-        writeThreshold(root, "sky_temp", sf.sky_temp);
-        writeThreshold(root, "humidity", sf.humidity);
-        writeThreshold(root, "dew_margin", sf.dew_margin);
-        root["delay_to_open_s"] = sf.delay_to_open_s;
-        root["delay_to_close_s"] = sf.delay_to_close_s;
-        root["trend_window_s"] = sf.trend_window_s;
-        root["trend_threshold"] = sf.trend_threshold;
-
+        SettingsManager::writeSafetyJson(root, settings.safety());
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
@@ -211,27 +223,13 @@ void setup()
     // Safety thresholds POST
     AsyncCallbackJsonWebHandler* sfHandler = new AsyncCallbackJsonWebHandler("/api/safety", [](AsyncWebServerRequest *request, JsonVariant& json) {
         if (!apiRequireAuth(request)) return;
-        SafetyConfig& sf = settings.safety();
-        JsonObject obj = json.as<JsonObject>();
-
-        auto readThreshold = [](JsonObject& parent, const char* name, SafetyThreshold& t) {
-            if (JsonObject th = parent[name]) {
-                t.arm_value = th["arm"] | t.arm_value;
-                t.disarm_value = th["disarm"] | t.disarm_value;
-                t.weight = th["weight"] | t.weight;
-                t.enabled = th["enabled"] | t.enabled;
-                t.veto = th["veto"] | t.veto;
-            }
-        };
-        readThreshold(obj, "temperature", sf.temperature);
-        readThreshold(obj, "sky_temp", sf.sky_temp);
-        readThreshold(obj, "humidity", sf.humidity);
-        readThreshold(obj, "dew_margin", sf.dew_margin);
-        sf.delay_to_open_s = obj["delay_to_open_s"] | sf.delay_to_open_s;
-        sf.delay_to_close_s = obj["delay_to_close_s"] | sf.delay_to_close_s;
-        sf.trend_window_s = obj["trend_window_s"] | sf.trend_window_s;
-        sf.trend_threshold = obj["trend_threshold"] | sf.trend_threshold;
-        settings.saveSettings();
+        if (!json.is<JsonObject>()) { sendError(request, 400, "expected a JSON object"); return; }
+        Settings cand = settings.snapshot();
+        ValidationResult vr;
+        SettingsManager::readSafetyJson(json.as<JsonObjectConst>(), cand.safety, vr);
+        SettingsManager::validateCandidate(cand, nullptr, vr);
+        if (!vr.ok()) { sendValidationError(request, vr); return; }
+        settings.commit(cand);
         request->send(200, "application/json", F("{\"success\":true}"));
     });
     srv->addHandler(sfHandler);
@@ -241,39 +239,7 @@ void setup()
         DynamicJsonDocument doc(2560);
         JsonObject root = doc.to<JsonObject>();
         const DomeConfig& dm = settings.dome();
-        root["driver_type"]        = dm.driver_type;
-        root["endstop_open_pin"]   = dm.endstop_open_pin;
-        root["endstop_close_pin"]  = dm.endstop_close_pin;
-        root["endstop_active_low"] = dm.endstop_active_low;
-        root["hb_rpwm_pin"]        = dm.hb_rpwm_pin;
-        root["hb_lpwm_pin"]        = dm.hb_lpwm_pin;
-        root["hb_en_pin"]          = dm.hb_en_pin;
-        root["hb_is_r_pin"]        = dm.hb_is_r_pin;
-        root["hb_is_l_pin"]        = dm.hb_is_l_pin;
-        root["hb_pwm_freq"]        = dm.hb_pwm_freq;
-        root["hb_ramp_ms"]         = dm.hb_ramp_ms;
-        root["hb_max_duty_pct"]    = dm.hb_max_duty_pct;
-        root["hb_overcurrent_raw"] = dm.hb_overcurrent_raw;
-        root["hb_blanking_ms"]     = dm.hb_blanking_ms;
-        root["gate_pin"]           = dm.gate_pin;
-        root["gate_active_low"]    = dm.gate_active_low;
-        root["button_open_pin"]    = dm.button_open_pin;
-        root["button_close_pin"]   = dm.button_close_pin;
-        root["button_stop_pin"]    = dm.button_stop_pin;
-        root["beacon_pin"]         = dm.beacon_pin;
-        root["beacon_active_high"] = dm.beacon_active_high;
-        root["move_timeout_ms"]    = dm.move_timeout_ms;
-        root["reversal_ms"]        = dm.reversal_ms;
-        root["debounce_ms"]        = dm.debounce_ms;
-        root["retry_pause_ms"]     = dm.retry_pause_ms;
-        root["prewarn_ms"]         = dm.prewarn_ms;
-        root["min_travel_ms"]      = dm.min_travel_ms;
-        root["endstop_release_ms"] = dm.endstop_release_ms;
-        root["override_expiry_s"]  = dm.override_expiry_s;
-        root["stale_safety_ms"]    = dm.stale_safety_ms;
-        root["boot_grace_ms"]      = dm.boot_grace_ms;
-        root["supervisor_backoff_ms"]  = dm.supervisor_backoff_ms;
-        root["supervisor_max_attempts"] = dm.supervisor_max_attempts;
+        SettingsManager::writeDomeJson(root, dm);
         root["unique_id"]          = dm.unique_id;
         // Live state (from the roof task's status snapshot)
         RoofSnapshot rs = domeController.snapshot();
@@ -303,88 +269,26 @@ void setup()
     AsyncCallbackJsonWebHandler* dmHandler = new AsyncCallbackJsonWebHandler("/api/dome",
         [](AsyncWebServerRequest *request, JsonVariant& json) {
             if (!apiRequireAuth(request)) return;
-            DomeConfig& dm = settings.dome();
-            JsonObject obj = json.as<JsonObject>();
-            DomeConfig nc = dm;   // candidate; only committed after validation
+            if (!json.is<JsonObject>()) { sendError(request, 400, "expected a JSON object"); return; }
+            JsonObjectConst obj = json.as<JsonObjectConst>();
+            Settings before = settings.snapshot();
+            Settings cand = before;           // candidate; only committed after validation
+            ValidationResult vr;
+            SettingsManager::readDomeJson(obj, cand.dome, vr);
+            SettingsManager::validateCandidate(cand, nullptr, vr);
+            if (!vr.ok()) { sendValidationError(request, vr); return; }
 
-            auto bad = [request](const char* msg) {
-                DynamicJsonDocument d(256);
-                d["error"] = msg;
-                String out;
-                serializeJson(d, out);
-                request->send(400, "application/json", out);
-            };
-
-            bool driverChanged = false;
-            if (obj.containsKey("driver_type")) {
-                int v = obj["driver_type"] | -1;
-                if (v < 0 || v > 2) { bad("invalid driver_type"); return; }
-                nc.driver_type = (uint8_t)v;
-                driverChanged = (nc.driver_type != dm.driver_type);
-            }
+            bool driverChanged = (cand.dome.driver_type != before.dome.driver_type);
             if (driverChanged) {
-                if (domeController.snapshot().moving) { bad("roof must be idle to change driver type"); return; }
+                if (domeController.snapshot().moving) { sendError(request, 400, "roof must be idle to change driver type"); return; }
                 if (!(obj["confirm_driver_change"] | false)) {
-                    bad("confirm_driver_change required to change driver type");
+                    sendError(request, 400, "confirm_driver_change required to change driver type");
                     return;
                 }
             }
 
-            nc.endstop_open_pin   = obj["endstop_open_pin"]   | nc.endstop_open_pin;
-            nc.endstop_close_pin  = obj["endstop_close_pin"]  | nc.endstop_close_pin;
-            nc.endstop_active_low = obj["endstop_active_low"] | nc.endstop_active_low;
-            nc.hb_rpwm_pin        = obj["hb_rpwm_pin"]        | nc.hb_rpwm_pin;
-            nc.hb_lpwm_pin        = obj["hb_lpwm_pin"]        | nc.hb_lpwm_pin;
-            nc.hb_en_pin          = obj["hb_en_pin"]          | nc.hb_en_pin;
-            nc.hb_is_r_pin        = obj["hb_is_r_pin"]        | nc.hb_is_r_pin;
-            nc.hb_is_l_pin        = obj["hb_is_l_pin"]        | nc.hb_is_l_pin;
-            nc.hb_pwm_freq        = obj["hb_pwm_freq"]        | nc.hb_pwm_freq;
-            nc.hb_ramp_ms         = obj["hb_ramp_ms"]         | nc.hb_ramp_ms;
-            nc.hb_max_duty_pct    = obj["hb_max_duty_pct"]    | nc.hb_max_duty_pct;
-            nc.hb_overcurrent_raw = obj["hb_overcurrent_raw"] | nc.hb_overcurrent_raw;
-            nc.hb_blanking_ms     = obj["hb_blanking_ms"]     | nc.hb_blanking_ms;
-            nc.gate_pin           = obj["gate_pin"]           | nc.gate_pin;
-            nc.gate_active_low    = obj["gate_active_low"]    | nc.gate_active_low;
-            nc.button_open_pin    = obj["button_open_pin"]    | nc.button_open_pin;
-            nc.button_close_pin   = obj["button_close_pin"]   | nc.button_close_pin;
-            nc.button_stop_pin    = obj["button_stop_pin"]    | nc.button_stop_pin;
-            nc.beacon_pin         = obj["beacon_pin"]         | nc.beacon_pin;
-            nc.beacon_active_high = obj["beacon_active_high"] | nc.beacon_active_high;
-            nc.move_timeout_ms    = obj["move_timeout_ms"]    | nc.move_timeout_ms;
-            nc.reversal_ms        = obj["reversal_ms"]        | nc.reversal_ms;
-            nc.debounce_ms        = obj["debounce_ms"]        | nc.debounce_ms;
-            nc.retry_pause_ms     = obj["retry_pause_ms"]     | nc.retry_pause_ms;
-            nc.prewarn_ms         = obj["prewarn_ms"]         | nc.prewarn_ms;
-            nc.min_travel_ms      = obj["min_travel_ms"]      | nc.min_travel_ms;
-            nc.endstop_release_ms = obj["endstop_release_ms"] | nc.endstop_release_ms;
-            nc.override_expiry_s  = obj["override_expiry_s"]  | nc.override_expiry_s;
-            nc.stale_safety_ms    = obj["stale_safety_ms"]    | nc.stale_safety_ms;
-            nc.boot_grace_ms      = obj["boot_grace_ms"]      | nc.boot_grace_ms;
-            nc.supervisor_backoff_ms   = obj["supervisor_backoff_ms"]   | nc.supervisor_backoff_ms;
-            nc.supervisor_max_attempts = obj["supervisor_max_attempts"] | nc.supervisor_max_attempts;
-
-            char verr[96];
-            if (!validateDomeConfig(nc, settings.hardware(), verr, sizeof(verr))) {
-                bad(verr);
-                return;
-            }
-
-            // Anything except the timing parameters needs a reboot to take effect
-            bool reboot_required = driverChanged ||
-                nc.endstop_open_pin != dm.endstop_open_pin || nc.endstop_close_pin != dm.endstop_close_pin ||
-                nc.endstop_active_low != dm.endstop_active_low ||
-                nc.hb_rpwm_pin != dm.hb_rpwm_pin || nc.hb_lpwm_pin != dm.hb_lpwm_pin ||
-                nc.hb_en_pin != dm.hb_en_pin || nc.hb_is_r_pin != dm.hb_is_r_pin ||
-                nc.hb_is_l_pin != dm.hb_is_l_pin || nc.hb_pwm_freq != dm.hb_pwm_freq ||
-                nc.hb_ramp_ms != dm.hb_ramp_ms || nc.hb_max_duty_pct != dm.hb_max_duty_pct ||
-                nc.hb_overcurrent_raw != dm.hb_overcurrent_raw || nc.hb_blanking_ms != dm.hb_blanking_ms ||
-                nc.gate_pin != dm.gate_pin || nc.gate_active_low != dm.gate_active_low ||
-                nc.button_open_pin != dm.button_open_pin || nc.button_close_pin != dm.button_close_pin ||
-                nc.button_stop_pin != dm.button_stop_pin || nc.beacon_pin != dm.beacon_pin ||
-                nc.beacon_active_high != dm.beacon_active_high;
-
-            dm = nc;
-            settings.saveDomeToNVS();
+            bool reboot_required = SettingsManager::rebootRequired(before, cand);
+            settings.commit(cand);
 
             // Safety override is RAM-only (expires automatically); applied by the roof task
             if (obj.containsKey("safety_override")) {
@@ -403,36 +307,28 @@ void setup()
         });
     srv->addHandler(dmHandler);
 
-    // MQTT config GET
+    // MQTT config GET (the password is never returned)
     srv->on("/api/mqtt", HTTP_GET, [](AsyncWebServerRequest *request) {
         DynamicJsonDocument doc(512);
         JsonObject root = doc.to<JsonObject>();
         const MqttConfig& mq = settings.mqtt();
-        root["enabled"] = mq.enabled;
-        root["broker"] = mq.broker;
-        root["port"] = mq.port;
-        root["username"] = mq.username;
-        root["password"] = mq.password;
-        root["topic_prefix"] = mq.topic_prefix;
-        root["publish_interval_ms"] = mq.publish_interval_ms;
+        SettingsManager::writeMqttJson(root, mq);
+        root["password_set"] = (mq.password[0] != '\0');
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
     });
 
-    // MQTT config POST
+    // MQTT config POST: "password" absent = unchanged, "" = cleared
     AsyncCallbackJsonWebHandler* mqHandler = new AsyncCallbackJsonWebHandler("/api/mqtt", [](AsyncWebServerRequest *request, JsonVariant& json) {
         if (!apiRequireAuth(request)) return;
-        MqttConfig& mq = settings.mqtt();
-        JsonObject obj = json.as<JsonObject>();
-        mq.enabled = obj["enabled"] | mq.enabled;
-        const char* b = obj["broker"]; if (b) strlcpy(mq.broker, b, sizeof(mq.broker));
-        mq.port = obj["port"] | mq.port;
-        const char* u = obj["username"]; if (u) strlcpy(mq.username, u, sizeof(mq.username));
-        const char* p = obj["password"]; if (p) strlcpy(mq.password, p, sizeof(mq.password));
-        const char* t = obj["topic_prefix"]; if (t) strlcpy(mq.topic_prefix, t, sizeof(mq.topic_prefix));
-        mq.publish_interval_ms = obj["publish_interval_ms"] | mq.publish_interval_ms;
-        settings.saveSettings();
+        if (!json.is<JsonObject>()) { sendError(request, 400, "expected a JSON object"); return; }
+        Settings cand = settings.snapshot();
+        ValidationResult vr;
+        SettingsManager::readMqttJson(json.as<JsonObjectConst>(), cand.mqtt, vr);
+        SettingsManager::validateCandidate(cand, nullptr, vr);
+        if (!vr.ok()) { sendValidationError(request, vr); return; }
+        settings.commit(cand);
         request->send(200, "application/json", F("{\"success\":true}"));
     });
     srv->addHandler(mqHandler);
@@ -453,7 +349,7 @@ void setup()
     dome.begin();
     alpacaServer.addDevice(&dome);
 
-    // Load Alpaca device settings (names, descriptions, thresholds)
+    // Load Alpaca device settings (names, descriptions, ports only)
     alpacaServer.loadSettings();
 
     Serial.println(F("# Setup complete"));
@@ -474,6 +370,13 @@ void loop()
     // Roof task events -> log, NVS persistence, MQTT (all of that must stay out of the roof task)
     RoofEvent ev;
     while (domeController.popEvent(ev)) handleRoofEvent(ev);
+
+    // Deferred persistence: handlers only mark a save, the SPIFFS/NVS write happens here.
+    // (Not while an OTA image is being written: the filesystem may be unmounted.)
+    if (!otaHandler.busy()) {
+        settings.service();
+        alpacaServer.service();
+    }
 
     if (i2cReconfigPending) {
         i2cReconfigPending = false;

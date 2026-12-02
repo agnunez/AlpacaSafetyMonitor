@@ -61,7 +61,7 @@ bool SensorManager::_beginSensors()
     if (_count == 0) {
         _sensors[_count++] = new BME280Sensor(*_wire, hw.bme280_addr);
         _sensors[_count++] = new MLX90614Sensor(*_wire, hw.mlx90614_addr);
-        if (hw.tsl2591_enabled) _sensors[_count++] = new TSL2591Sensor(*_wire);
+        if (hw.tsl2591_enabled) _sensors[_count++] = new TSL2591Sensor(*_wire, &hw.sqm_offset);
         for (size_t i = 0; i < _count; i++) _providesMask |= _sensors[i]->provides();
     } else {
         for (size_t i = 0; i < _count; i++) _sensors[i]->applyConfig(hw);

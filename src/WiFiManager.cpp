@@ -172,6 +172,16 @@ void WiFiManagerCustom::loop()
         _buttonWasPressed = false;
     }
 
+    // --- Deferred AP start (POST /api/wifi/ap) ---
+    if (_pendingStartAp) {
+        _pendingStartAp = false;
+        if (!_apRunning) {
+            Serial.println(F("# WiFiManager: AP mode requested via API"));
+            startCaptivePortal();
+            _apForced = true;
+        }
+    }
+
     // --- Deferred WiFi connect (set by POST /api/wifi/connect) ---
     if (_pendingConnect && now - _pendingConnectTime >= 1500) {
         _pendingConnect = false;
@@ -266,13 +276,14 @@ void WiFiManagerCustom::startCaptivePortal()
 {
     WiFi.mode(WIFI_AP_STA);
     WiFi.setAutoReconnect(false);
-    if (strlen(WIFI_AP_PASSWORD) >= 8) {
-        WiFi.softAP(_settings.hardware().hostname, WIFI_AP_PASSWORD);
+    const char* apPass = _settings.hardware().ap_password;   // "" = open AP
+    if (strlen(apPass) >= 8) {
+        WiFi.softAP(_settings.hardware().hostname, apPass);
     } else {
         WiFi.softAP(_settings.hardware().hostname);
     }
-    Serial.printf("# WiFiManager: AP started, SSID: '%s', IP: 192.168.4.1\n",
-                  _settings.hardware().hostname);
+    Serial.printf("# WiFiManager: AP started, SSID: '%s' (%s), IP: %s\n",
+                  _settings.hardware().hostname, strlen(apPass) >= 8 ? "WPA2" : "OPEN", WIFI_AP_IP);
 
     _dnsServer.start(53, "*", IPAddress(192, 168, 4, 1));
 
@@ -298,8 +309,48 @@ void WiFiManagerCustom::stopCaptivePortal()
     Serial.println(F("# WiFiManager: Captive portal stopped"));
 }
 
+void WiFiManagerCustom::replaceCredentials(const WiFiCredential* creds, uint8_t count)
+{
+    if (count > MAX_WIFI_NETWORKS) count = MAX_WIFI_NETWORKS;
+    _credCount = count;
+    for (uint8_t i = 0; i < count; i++) _creds[i] = creds[i];
+    _sortCredentialsByPriority();
+}
+
+// SSID / password limits (WPA2: 8..63 characters, or empty for an open network)
+static bool wifiCredentialOk(const char* ssid, const char* password, const char** why)
+{
+    size_t sl = strlen(ssid), pl = strlen(password);
+    if (sl == 0 || sl > 32) { *why = "ssid must be 1..32 characters"; return false; }
+    if (pl > 63)            { *why = "password must be at most 63 characters"; return false; }
+    if (pl > 0 && pl < 8)   { *why = "password must be empty (open network) or 8..63 characters"; return false; }
+    return true;
+}
+
 void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
 {
+    // --- Captive portal / root ---
+    // "/" always leads to the setup page
+    server->on("/", HTTP_GET, [](AsyncWebServerRequest* request) {
+        request->redirect("/setup");
+    });
+    // Connectivity probes of phones / OSes: in AP mode redirect them to the setup page so the
+    // captive-portal sheet pops up (the catch-all DNS points every host name to us).
+    static const char* const probes[] = {"/generate_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt"};
+    for (const char* uri : probes) {
+        server->on(uri, HTTP_GET, [this](AsyncWebServerRequest* request) {
+            if (_apRunning) request->redirect(String("http://") + WIFI_AP_IP + "/setup");
+            else request->send(404, "text/plain", "Not found");
+        });
+    }
+
+    // POST /api/wifi/ap - start the setup access point (auth required; started from loop())
+    server->on("/api/wifi/ap", HTTP_POST, [this](AsyncWebServerRequest* request) {
+        if (!apiRequireAuth(request)) return;
+        _pendingStartAp = true;
+        request->send(200, "application/json", "{\"success\":true,\"message\":\"AP mode starting\"}");
+    });
+
     // GET /api/wifi/scan - scan for available networks (non-blocking)
     server->on("/api/wifi/scan", HTTP_GET, [this](AsyncWebServerRequest* request) {
         int n = WiFi.scanComplete();
@@ -402,6 +453,14 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
                 request->send(400, "application/json", "{\"error\":\"SSID required\"}");
                 return;
             }
+            const char* why = nullptr;
+            if (!wifiCredentialOk(ssid, password, &why)) {
+                DynamicJsonDocument e(192);
+                e["error"] = why;
+                String out; serializeJson(e, out);
+                request->send(400, "application/json", out);
+                return;
+            }
 
             Serial.printf("# WiFiManager: Connect scheduled for '%s' (pass len=%d)\n",
                           ssid, (int)strlen(password));
@@ -437,6 +496,14 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
             uint8_t count = 0;
             for (JsonObject net : arr) {
                 if (count >= MAX_WIFI_NETWORKS) break;
+                const char* why = nullptr;
+                if (!wifiCredentialOk(net["ssid"] | "", net["password"] | "", &why)) {
+                    DynamicJsonDocument e(192);
+                    e["error"] = why;
+                    String out; serializeJson(e, out);
+                    request->send(400, "application/json", out);
+                    return;
+                }
                 strlcpy(creds[count].ssid, net["ssid"] | "", sizeof(creds[count].ssid));
                 strlcpy(creds[count].password, net["password"] | "", sizeof(creds[count].password));
                 creds[count].priority = net["priority"] | (int8_t)count;

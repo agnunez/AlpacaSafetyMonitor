@@ -94,15 +94,16 @@ void SafetyEngine::update(unsigned long deltaMs)
 }
 
 // A measurement is usable when a healthy (not FAILED) sensor provides a finite value
-// and that data is fresh (last successful read within max(3x measure interval, 60 s)).
+// and that data is fresh (last successful read within max(stale_interval_factor x measure interval, stale_min_ms))).
 // ---------------------------------------------------------------------------
 bool SafetyEngine::_fetch(sensorcore::Measurement m, float& v) const
 {
     uint32_t age = 0; const char* name = nullptr;
     if (!_sensors.read(m, v, age, name)) return false;
     if (isnan(v)) return false;
-    unsigned long limit = kStaleIntervalFactor * (unsigned long)_settings.hardware().measure_interval_ms;
-    if (limit < kStaleMinMs) limit = kStaleMinMs;
+    const SafetyConfig& cfg = _settings.safety();
+    unsigned long limit = (unsigned long)cfg.stale_interval_factor * (unsigned long)_settings.hardware().measure_interval_ms;
+    if (limit < cfg.stale_min_ms) limit = cfg.stale_min_ms;
     return age <= limit;
 }
 
@@ -225,14 +226,14 @@ float SafetyEngine::_computeRate(const CircularBuffer<float, 12>& buf) const
 }
 
 // Trend rule: rapid humidity rise (%RH/min, settings trend_threshold) or rapid
-// sky temperature rise (degC/min, kTrendThresholdCPerMin) forces UNSAFE.
+// sky temperature rise (degC/min, settings sky_trend_threshold) forces UNSAFE.
 // NaN rate (not enough data) => the rule does not fire. _tempRate is exposed
 // for diagnostics only (no temperature trend rule).
 bool SafetyEngine::_trendForceUnsafe() const
 {
     float humThreshold = _settings.safety().trend_threshold;
     if (!isnan(_humidRate) && _humidRate > humThreshold) return true;
-    if (!isnan(_skyRate)   && _skyRate   > kTrendThresholdCPerMin) return true;
+    if (!isnan(_skyRate)   && _skyRate   > _settings.safety().sky_trend_threshold) return true;
     return false;
 }
 

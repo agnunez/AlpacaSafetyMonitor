@@ -39,43 +39,13 @@ void SafetyMonitorDevice::writeDeviceState(alpaca::StateList& list)
 }
 
 // ---------------------------------------------------------------------------
-// JSON read -- deserialize config from web UI (jsonFormer compatible)
+// JSON read -- only the generic Alpaca "General" block (name / description) is accepted.
+// Safety thresholds, weights and delays are configured through /api/safety (config.json,
+// validated); nothing safety related is read from settings.json or the Alpaca setup form.
 // ---------------------------------------------------------------------------
 void SafetyMonitorDevice::aReadJson(JsonObject& root)
 {
     AlpacaSafetyMonitor::aReadJson(root);
-
-    // Configuration section -- safety thresholds and delays
-    if (JsonObject obj_config = root[F("Configuration")]) {
-        SafetyConfig& cfg = _engine._settings.safety();
-
-        cfg.temperature.arm_value    = obj_config[F("Temp_Arm")]       | cfg.temperature.arm_value;
-        cfg.temperature.disarm_value = obj_config[F("Temp_Disarm")]    | cfg.temperature.disarm_value;
-        cfg.temperature.weight       = obj_config[F("Temp_Weight")]    | cfg.temperature.weight;
-        cfg.temperature.enabled      = obj_config[F("Temp_Enabled")]   | cfg.temperature.enabled;
-
-        cfg.sky_temp.arm_value    = obj_config[F("Sky_Arm")]       | cfg.sky_temp.arm_value;
-        cfg.sky_temp.disarm_value = obj_config[F("Sky_Disarm")]    | cfg.sky_temp.disarm_value;
-        cfg.sky_temp.weight       = obj_config[F("Sky_Weight")]    | cfg.sky_temp.weight;
-        cfg.sky_temp.enabled      = obj_config[F("Sky_Enabled")]   | cfg.sky_temp.enabled;
-
-        cfg.humidity.arm_value    = obj_config[F("Humid_Arm")]     | cfg.humidity.arm_value;
-        cfg.humidity.disarm_value = obj_config[F("Humid_Disarm")]  | cfg.humidity.disarm_value;
-        cfg.humidity.weight       = obj_config[F("Humid_Weight")]  | cfg.humidity.weight;
-        cfg.humidity.enabled      = obj_config[F("Humid_Enabled")] | cfg.humidity.enabled;
-
-        cfg.dew_margin.arm_value    = obj_config[F("Dew_Arm")]     | cfg.dew_margin.arm_value;
-        cfg.dew_margin.disarm_value = obj_config[F("Dew_Disarm")]  | cfg.dew_margin.disarm_value;
-        cfg.dew_margin.weight       = obj_config[F("Dew_Weight")]  | cfg.dew_margin.weight;
-        cfg.dew_margin.enabled      = obj_config[F("Dew_Enabled")] | cfg.dew_margin.enabled;
-
-        cfg.delay_to_open_s  = obj_config[F("Delay_to_Open")]  | cfg.delay_to_open_s;
-        cfg.delay_to_close_s = obj_config[F("Delay_to_Close")] | cfg.delay_to_close_s;
-        cfg.trend_window_s   = obj_config[F("Trend_Window")]   | cfg.trend_window_s;
-        cfg.trend_threshold  = obj_config[F("Trend_Threshold")]| cfg.trend_threshold;
-    }
-
-    // NOTE: IsSafe is read-only and is never restored from JSON.
 }
 
 // ---------------------------------------------------------------------------
@@ -84,36 +54,6 @@ void SafetyMonitorDevice::aReadJson(JsonObject& root)
 void SafetyMonitorDevice::aWriteJson(JsonObject& root)
 {
     AlpacaSafetyMonitor::aWriteJson(root);
-
-    const SafetyConfig& cfg = _engine._settings.safety();
-
-    // Configuration section
-    JsonObject obj_config = root.createNestedObject(F("Configuration"));
-
-    obj_config[F("Temp_Arm")]       = cfg.temperature.arm_value;
-    obj_config[F("Temp_Disarm")]    = cfg.temperature.disarm_value;
-    obj_config[F("Temp_Weight")]    = cfg.temperature.weight;
-    obj_config[F("Temp_Enabled")]   = cfg.temperature.enabled;
-
-    obj_config[F("Sky_Arm")]        = cfg.sky_temp.arm_value;
-    obj_config[F("Sky_Disarm")]     = cfg.sky_temp.disarm_value;
-    obj_config[F("Sky_Weight")]     = cfg.sky_temp.weight;
-    obj_config[F("Sky_Enabled")]    = cfg.sky_temp.enabled;
-
-    obj_config[F("Humid_Arm")]      = cfg.humidity.arm_value;
-    obj_config[F("Humid_Disarm")]   = cfg.humidity.disarm_value;
-    obj_config[F("Humid_Weight")]   = cfg.humidity.weight;
-    obj_config[F("Humid_Enabled")]  = cfg.humidity.enabled;
-
-    obj_config[F("Dew_Arm")]        = cfg.dew_margin.arm_value;
-    obj_config[F("Dew_Disarm")]     = cfg.dew_margin.disarm_value;
-    obj_config[F("Dew_Weight")]     = cfg.dew_margin.weight;
-    obj_config[F("Dew_Enabled")]    = cfg.dew_margin.enabled;
-
-    obj_config[F("Delay_to_Open")]  = cfg.delay_to_open_s;
-    obj_config[F("Delay_to_Close")] = cfg.delay_to_close_s;
-    obj_config[F("Trend_Window")]   = cfg.trend_window_s;
-    obj_config[F("Trend_Threshold")]= cfg.trend_threshold;
 
     // State section -- read-only live values (keys prefixed with # are read-only by jsonFormer convention)
     JsonObject obj_state = root.createNestedObject(F("State"));

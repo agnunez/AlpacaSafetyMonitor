@@ -13,7 +13,8 @@ static constexpr unsigned long WIFI_BACKOFF_MAX_MS   = 60000;    // reconnect ba
 static constexpr unsigned long WIFI_AP_RETRY_MS      = 300000;   // AP mode: retry stored networks every 5 min
 static constexpr unsigned long WIFI_AP_POSTPONE_MS   = 30000;    // AP mode: postpone retry while a client is on the AP
 static constexpr unsigned long WIFI_AP_SHUTDOWN_MS   = 60000;    // AP kept this long after STA connect (if no clients)
-static constexpr const char*   WIFI_AP_PASSWORD      = "alpaca-setup";  // WPA2 password of the setup AP (>= 8 chars; "" = open)
+// The setup-AP password is a runtime secret (SettingsManager: hardware().ap_password, "" = open AP)
+static constexpr const char*   WIFI_AP_IP            = "192.168.4.1";
 
 enum class WiFiState {
     DISCONNECTED,
@@ -33,6 +34,9 @@ public:
     void stopCaptivePortal();
 
     void registerEndpoints(AsyncWebServer* server);
+
+    // Replaces the cached credential list (after a settings import wrote it to NVS)
+    void replaceCredentials(const WiFiCredential* creds, uint8_t count);
 
     bool isConnected() const;
     WiFiState getState() const;
@@ -56,6 +60,9 @@ private:
     // LED blinking
     unsigned long _lastLedToggle;
     bool _ledOn;
+
+    // Deferred AP start (POST /api/wifi/ap sets it, loop() executes it)
+    volatile bool _pendingStartAp = false;
 
     // Deferred connect (set by POST handler, executed in loop)
     bool _pendingConnect;

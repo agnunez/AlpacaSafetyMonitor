@@ -51,6 +51,7 @@ class AlpacaServer
         void _loadServerSettings();
         void _saveSettingsRoute(AsyncWebServerRequest *request);
         std::function<bool(AsyncWebServerRequest*)> _authHook;
+        volatile bool _savePending = false;
 
     public:
         bool            debug = false;      // echo every response to debugstream
@@ -90,12 +91,14 @@ class AlpacaServer
 
         bool loadSettings();
         bool saveSettings();
+        // Call from loop(): performs a settings.json save requested by a handler
+        void service();
         void onAlpacaDiscovery(AsyncUDPPacket& udpPacket);
         AsyncWebServer* getServerTCP() { return _serverTCP; }
         uint16_t getTcpPort() const { return _portTCP; }
         // Optional auth hook for mutating setup endpoints (jsondata PUT/POST, save).
-        // The hook must return true when the request is authorized; on false it is expected
-        // to have NOT sent a response -- authorize() sends the 401 itself.
+        // The hook must return true when the request is authorized; on false it must have sent
+        // the failure response itself (401 / 429) -- authorize() sends nothing.
         void setAuthHook(std::function<bool(AsyncWebServerRequest*)> hook) { _authHook = hook; }
         bool authorize(AsyncWebServerRequest *request);
         const char* getUID() { return _uid; }

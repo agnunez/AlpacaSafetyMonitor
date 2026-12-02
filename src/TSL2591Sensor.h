@@ -11,7 +11,8 @@
 // (no waiting for integration, no Adafruit blocking read).
 class TSL2591Sensor : public SensorBase {
 public:
-    explicit TSL2591Sensor(TwoWire& wire, uint8_t address = DEFAULT_TSL2591_ADDR);
+    // sqmOffset: live view of the calibration offset setting (read each sample; may be null = 0)
+    explicit TSL2591Sensor(TwoWire& wire, const float* sqmOffset = nullptr, uint8_t address = DEFAULT_TSL2591_ADDR);
 
     bool        begin() override;
     // true  = a fresh valid sample was published by this call.
@@ -28,6 +29,7 @@ public:
 private:
     TwoWire& _wire;
     uint8_t  _address;
+    const float* _sqmOffset;
     bool     _initialized = false;
 
     enum class State : uint8_t { Unconfigured, Integrating };

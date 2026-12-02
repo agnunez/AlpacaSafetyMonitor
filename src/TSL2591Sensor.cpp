@@ -31,7 +31,8 @@ static constexpr uint8_t kLevelCount = sizeof(kLevels) / sizeof(kLevels[0]);
 static inline uint16_t satLimit(uint16_t atimeMs) { return atimeMs == 100 ? 36000 : 64224; }
 static constexpr uint16_t kLowCounts = 100;   // C0 below this -> try more sensitivity
 
-TSL2591Sensor::TSL2591Sensor(TwoWire& wire, uint8_t address) : _wire(wire), _address(address) {}
+TSL2591Sensor::TSL2591Sensor(TwoWire& wire, const float* sqmOffset, uint8_t address)
+    : _wire(wire), _address(address), _sqmOffset(sqmOffset) {}
 
 bool TSL2591Sensor::writeReg(uint8_t reg, uint8_t val)
 {
@@ -131,7 +132,7 @@ bool TSL2591Sensor::read()
     _lux = lux;
     // UNCALIBRATED ESTIMATE: sqmFromLux assumes a photopic lux reading and the standard
     // 108000 lux = 0 mag/arcsec^2 reference; the TSL2591 is not calibrated against an SQM.
-    _sqm = sqmFromLux(lux, kSqmCalibrationOffset);
+    _sqm = sqmFromLux(lux, _sqmOffset ? *_sqmOffset : 0.0f);
     stage(Measurement::SkyBrightness, _lux);
     stage(Measurement::SkyQuality,    _sqm);
     commitSuccess();

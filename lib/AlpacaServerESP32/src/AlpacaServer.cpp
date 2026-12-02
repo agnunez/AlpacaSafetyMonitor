@@ -116,17 +116,24 @@ void AlpacaServer::_registerCallbacks()
 void AlpacaServer::_saveSettingsRoute(AsyncWebServerRequest *request)
 {
     if (!authorize(request)) return;
-    if (saveSettings())
-        request->send(200, "application/json", F("{\"saved\":true}"));
-    else
-        request->send(500, "application/json", F("{\"saved\":false}"));
+    // No SPIFFS write from the AsyncTCP task: loop() performs it (service())
+    _savePending = true;
+    request->send(200, "application/json", F("{\"saved\":true,\"deferred\":true}"));
+}
+
+void AlpacaServer::service()
+{
+    if (_savePending) {
+        _savePending = false;
+        if (!saveSettings()) DEBUGSTREAM->println(F("# settings.json save failed"));
+    }
 }
 
 bool AlpacaServer::authorize(AsyncWebServerRequest *request)
 {
-    if (!_authHook || _authHook(request)) return true;
-    request->send(401, "application/json", F("{\"error\":\"api key required\"}"));
-    return false;
+    // The hook sends the failure response itself (401 / 429)
+    if (!_authHook) return true;
+    return _authHook(request);
 }
 
 void AlpacaServer::_getApiVersions(AsyncWebServerRequest *request){
@@ -353,6 +360,9 @@ bool AlpacaServer::saveSettings()
     for(int i=0; i<_n_devices; i++) {
         JsonObject json_obj = root.createNestedObject(_device[i]->getDeviceUID());
         _device[i]->aWriteJson(json_obj);
+        // settings.json holds names/descriptions/ports only: no configuration, no live state
+        json_obj.remove(F("Configuration"));
+        json_obj.remove(F("State"));
     }
     if (doc.overflowed()) {
         DEBUGSTREAM->println(F("# settings document overflowed, not saving"));
@@ -400,8 +410,13 @@ bool AlpacaServer::loadSettings()
     _readJson(root, false);
     for(int i=0; i<_n_devices; i++) {
         JsonObject json_obj = root[_device[i]->getDeviceUID()];
-        if(json_obj)
+        if(json_obj) {
+            // Only "General" (name / description) is taken from the file; nothing safety or
+            // roof related (older files may still contain Configuration blocks) is applied.
+            json_obj.remove(F("Configuration"));
+            json_obj.remove(F("State"));
             _device[i]->aReadJson(json_obj);
+        }
     }
     return true;
 }

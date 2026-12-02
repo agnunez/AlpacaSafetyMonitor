@@ -56,11 +56,6 @@ a.nav-link {
     border-bottom-color: var(--body) !important;
     background-color: var(--body) !important;
 }
-.logo {
-    content: url("/images/ascom.png");
-    height: 92px;
-    width: 92px;
-}
 
 /* Sensor health indicators */
 .badge-success { background-color: #28a745; }
@@ -83,4 +78,4 @@ a.nav-link {
 
 /* Tabs: allow wrapping on small screens */
 .nav-tabs { flex-wrap: wrap; }
-.nav-tabs .nav-link { font-size: 0.85rem; padding: 0.35rem 0.6rem; }​
+.nav-tabs .nav-link { font-size: 0.85rem; padding: 0.35rem 0.6rem; }
