@@ -4,7 +4,49 @@
 var AlpacaApp = (function () {
     "use strict";
 
+    /* ── API key (interim auth) ──────────────────────────────── */
+
+    var KEY_STORE = "alpacaApiKey";
+
+    function getApiKey() {
+        try { return window.localStorage.getItem(KEY_STORE) || ""; } catch (e) { return ""; }
+    }
+
+    function storeApiKey(k) {
+        try {
+            if (k) window.localStorage.setItem(KEY_STORE, k);
+            else window.localStorage.removeItem(KEY_STORE);
+        } catch (e) { }
+    }
+
+    // Every jQuery ajax call (REST, jsonFormer, OTA upload, WiFi) carries the key header
+    $.ajaxSetup({
+        beforeSend: function (xhr) {
+            var k = getApiKey();
+            if (k) xhr.setRequestHeader("X-Api-Key", k);
+        }
+    });
+
+    $(document).ajaxError(function (ev, xhr) {
+        if (xhr && xhr.status === 401) {
+            $("#api-key-msg").text("API key required or wrong - enter it above").css("color", "#ff8080");
+        }
+    });
+
+    function setLocalApiKey() {
+        storeApiKey($("#api-key-local").val());
+        $("#api-key-msg").text(getApiKey() ? "key stored in this browser" : "key cleared").css("color", "");
+    }
+
     /* ── helpers ─────────────────────────────────────────────── */
+
+    function errText(xhr, fallback) {
+        try {
+            var j = JSON.parse(xhr.responseText);
+            if (j && j.error) return String(j.error);
+        } catch (e) { }
+        return fallback;
+    }
 
     function api(method, url, data) {
         var opts = {
@@ -21,6 +63,13 @@ var AlpacaApp = (function () {
     function showAlert(sel, msg, cls) {
         cls = cls || "info";
         $(sel).html('<div class="alert alert-' + cls + ' py-1 small">' + msg + '</div>');
+    }
+
+    // Same as showAlert but the message is inserted as plain text (use for server strings)
+    function showAlertText(sel, msg, cls) {
+        cls = cls || "info";
+        var $d = $('<div class="alert py-1 small"></div>').addClass("alert-" + cls).text(msg);
+        $(sel).empty().append($d);
     }
 
     function badge(ok, label) {
@@ -254,6 +303,9 @@ var AlpacaApp = (function () {
             $("#hw-mlx-addr").val(d.mlx90614_addr ? "0x" + d.mlx90614_addr.toString(16).toUpperCase() : "");
             $("#hw-led").val(d.wifi_led_pin);
             $("#hw-interval").val(d.measure_interval_ms);
+            $("#hw-apikey-state").text(d.api_key_set ? "set" : "not set");
+            $("#hw-apikey").val("");
+            $("#hw-apikey-clear").prop("checked", false);
         }).fail(function () {
             showAlert("#hw-form", "Failed to load hardware settings", "danger");
         });
@@ -269,10 +321,17 @@ var AlpacaApp = (function () {
             wifi_led_pin: parseInt($("#hw-led").val(), 10),
             measure_interval_ms: parseInt($("#hw-interval").val(), 10)
         };
+        var newKey = $("#hw-apikey").val();
+        var clearKey = $("#hw-apikey-clear").is(":checked");
+        if (clearKey) data.api_key = "";
+        else if (newKey) data.api_key = newKey;
         api("POST", "/api/hardware", data).done(function () {
+            if (clearKey) { storeApiKey(""); $("#api-key-local").val(""); }
+            else if (newKey) { storeApiKey(newKey); $("#api-key-local").val(newKey); }
             showAlert("#hw-form", "Hardware settings saved. Reboot to apply I2C changes.", "success");
-        }).fail(function () {
-            showAlert("#hw-form", "Save failed", "danger");
+            loadHardware();
+        }).fail(function (xhr) {
+            showAlertText("#hw-form", errText(xhr, "Save failed"), "danger");
         });
     }
 
@@ -294,6 +353,13 @@ var AlpacaApp = (function () {
                 html += '<input type="checkbox" class="custom-control-input" id="sf-' + key + '-en"' +
                     (t.enabled ? ' checked' : '') + '>';
                 html += '<label class="custom-control-label" for="sf-' + key + '-en">Enable</label>';
+                html += '</div></div></div>';
+                html += '<div class="form-group row mb-1">';
+                html += '<label class="col-sm-4 col-form-label col-form-label-sm">Veto</label>';
+                html += '<div class="col-sm-8"><div class="custom-control custom-switch mt-1">';
+                html += '<input type="checkbox" class="custom-control-input" id="sf-' + key + '-veto"' +
+                    (t.veto ? ' checked' : '') + '>';
+                html += '<label class="custom-control-label" for="sf-' + key + '-veto">Unsafe on this metric alone forces UNSAFE</label>';
                 html += '</div></div></div>';
                 html += row("sf-" + key + "-arm", "Arm (safe)", t.arm);
                 html += row("sf-" + key + "-disarm", "Disarm (unsafe)", t.disarm);
@@ -326,6 +392,7 @@ var AlpacaApp = (function () {
         $.each(metrics, function (i, key) {
             data[key] = {
                 enabled: $("#sf-" + key + "-en").is(":checked"),
+                veto: $("#sf-" + key + "-veto").is(":checked"),
                 arm: parseFloat($("#sf-" + key + "-arm").val()),
                 disarm: parseFloat($("#sf-" + key + "-disarm").val()),
                 weight: parseFloat($("#sf-" + key + "-weight").val())
@@ -338,8 +405,8 @@ var AlpacaApp = (function () {
 
         api("POST", "/api/safety", data).done(function () {
             showAlert("#safety-form", "Safety settings saved", "success");
-        }).fail(function () {
-            showAlert("#safety-form", "Save failed", "danger");
+        }).fail(function (xhr) {
+            showAlertText("#safety-form", errText(xhr, "Save failed"), "danger");
         });
     }
 
@@ -348,19 +415,46 @@ var AlpacaApp = (function () {
     var _domePollTimer = null;
     var _domeTxn = 1;
 
+    function domeSections() {
+        var t = parseInt($("#dome-driver").val(), 10);
+        $("#dome-sec-hb").toggle(t === 1);
+        $("#dome-sec-gate").toggle(t === 2);
+    }
+
     function loadDome() {
         api("GET", "/api/dome").done(function (d) {
-            $("#dome-mo").val(d.motor_open_pin);
-            $("#dome-mc").val(d.motor_close_pin);
-            $("#dome-mp").val(d.motor_power_pin);
+            $("#dome-driver").val(String(d.driver_type));
+            $("#dome-confirm-driver").prop("checked", false);
+            $("#dome-hb-rpwm").val(d.hb_rpwm_pin);
+            $("#dome-hb-lpwm").val(d.hb_lpwm_pin);
+            $("#dome-hb-en").val(d.hb_en_pin);
+            $("#dome-hb-isr").val(d.hb_is_r_pin);
+            $("#dome-hb-isl").val(d.hb_is_l_pin);
+            $("#dome-hb-freq").val(d.hb_pwm_freq);
+            $("#dome-hb-ramp").val(d.hb_ramp_ms);
+            $("#dome-hb-duty").val(d.hb_max_duty_pct);
+            $("#dome-hb-oc").val(d.hb_overcurrent_raw);
+            $("#dome-hb-blank").val(d.hb_blanking_ms);
+            $("#dome-gate-pin").val(d.gate_pin);
+            $("#dome-gate-alow").prop("checked", !!d.gate_active_low);
             $("#dome-eo-pin").val(d.endstop_open_pin);
             $("#dome-ec-pin").val(d.endstop_close_pin);
             $("#dome-actlow").prop("checked", !!d.endstop_active_low);
+            $("#dome-btn-open").val(d.button_open_pin);
+            $("#dome-btn-close").val(d.button_close_pin);
+            $("#dome-btn-stop").val(d.button_stop_pin);
+            $("#dome-beacon-pin").val(d.beacon_pin);
+            $("#dome-beacon-high").prop("checked", !!d.beacon_active_high);
             $("#dome-tmove").val(d.move_timeout_ms);
             $("#dome-trev").val(d.reversal_ms);
             $("#dome-tdeb").val(d.debounce_ms);
             $("#dome-tretry").val(d.retry_pause_ms);
+            $("#dome-prewarn").val(d.prewarn_ms);
+            $("#dome-mintravel").val(d.min_travel_ms);
+            $("#dome-estrel").val(d.endstop_release_ms);
+            $("#dome-ovr-exp").val(d.override_expiry_s);
             $("#dome-override").prop("checked", !!d.safety_override);
+            domeSections();
             updateDomeStatus(d);
         }).fail(function () {
             showAlert("#dome-form", "Failed to load dome settings", "danger");
@@ -372,6 +466,10 @@ var AlpacaApp = (function () {
         var s = (typeof d.shutter_status === "number") ? d.shutter_status : -1;
         var name = (s >= 0 && s <= 4) ? names[s] : (d.shutter_name || "Unknown");
         $("#dome-state").text(name);
+        $("#dome-reason").text(d.shutter_reason || "");
+        $("#dome-drvname").text(d.driver_name || "");
+        var faults = ["none", "overcurrent", "sense saturated", "unconfigured"];
+        $("#dome-fault").text(faults[d.driver_fault] || "");
         $("#dome-eo").html(badge(!!d.endstop_open, d.endstop_open ? "TRIGGERED" : "open"));
         $("#dome-ec").html(badge(!!d.endstop_closed, d.endstop_closed ? "TRIGGERED" : "open"));
     }
@@ -383,27 +481,50 @@ var AlpacaApp = (function () {
     }
 
     function saveDome() {
+        function iv(id) { return parseInt($(id).val(), 10); }
         var data = {
-            motor_open_pin: parseInt($("#dome-mo").val(), 10),
-            motor_close_pin: parseInt($("#dome-mc").val(), 10),
-            motor_power_pin: parseInt($("#dome-mp").val(), 10),
-            endstop_open_pin: parseInt($("#dome-eo-pin").val(), 10),
-            endstop_close_pin: parseInt($("#dome-ec-pin").val(), 10),
+            driver_type: iv("#dome-driver"),
+            confirm_driver_change: $("#dome-confirm-driver").is(":checked"),
+            hb_rpwm_pin: iv("#dome-hb-rpwm"),
+            hb_lpwm_pin: iv("#dome-hb-lpwm"),
+            hb_en_pin: iv("#dome-hb-en"),
+            hb_is_r_pin: iv("#dome-hb-isr"),
+            hb_is_l_pin: iv("#dome-hb-isl"),
+            hb_pwm_freq: iv("#dome-hb-freq"),
+            hb_ramp_ms: iv("#dome-hb-ramp"),
+            hb_max_duty_pct: iv("#dome-hb-duty"),
+            hb_overcurrent_raw: iv("#dome-hb-oc"),
+            hb_blanking_ms: iv("#dome-hb-blank"),
+            gate_pin: iv("#dome-gate-pin"),
+            gate_active_low: $("#dome-gate-alow").is(":checked"),
+            endstop_open_pin: iv("#dome-eo-pin"),
+            endstop_close_pin: iv("#dome-ec-pin"),
             endstop_active_low: $("#dome-actlow").is(":checked"),
-            move_timeout_ms: parseInt($("#dome-tmove").val(), 10),
-            reversal_ms: parseInt($("#dome-trev").val(), 10),
-            debounce_ms: parseInt($("#dome-tdeb").val(), 10),
-            retry_pause_ms: parseInt($("#dome-tretry").val(), 10),
+            button_open_pin: iv("#dome-btn-open"),
+            button_close_pin: iv("#dome-btn-close"),
+            button_stop_pin: iv("#dome-btn-stop"),
+            beacon_pin: iv("#dome-beacon-pin"),
+            beacon_active_high: $("#dome-beacon-high").is(":checked"),
+            move_timeout_ms: iv("#dome-tmove"),
+            reversal_ms: iv("#dome-trev"),
+            debounce_ms: iv("#dome-tdeb"),
+            retry_pause_ms: iv("#dome-tretry"),
+            prewarn_ms: iv("#dome-prewarn"),
+            min_travel_ms: iv("#dome-mintravel"),
+            endstop_release_ms: iv("#dome-estrel"),
+            override_expiry_s: iv("#dome-ovr-exp"),
             safety_override: $("#dome-override").is(":checked")
         };
+        // Drop NaN fields (empty inputs) so the device keeps its current value
+        $.each(data, function (k, v) { if (typeof v === "number" && isNaN(v)) delete data[k]; });
         api("POST", "/api/dome", data).done(function (r) {
             if (r && r.reboot_required) {
-                showAlert("#dome-form", "Dome settings saved. Reboot required for pin changes to take effect.", "warning");
+                showAlert("#dome-form", "Dome settings saved. Reboot required for driver / pin changes to take effect.", "warning");
             } else {
                 showAlert("#dome-form", "Dome settings saved", "success");
             }
-        }).fail(function () {
-            showAlert("#dome-form", "Save failed", "danger");
+        }).fail(function (xhr) {
+            showAlertText("#dome-form", errText(xhr, "Save failed"), "danger");
         });
     }
 
@@ -545,7 +666,7 @@ var AlpacaApp = (function () {
             error: function (xhr) {
                 var msg = "Upload failed";
                 try { msg = JSON.parse(xhr.responseText).error || msg; } catch (e) { }
-                showAlert("#ota-status", msg, "danger");
+                showAlertText("#ota-status", msg, "danger");
             }
         });
     }
@@ -553,7 +674,30 @@ var AlpacaApp = (function () {
     /* ── BACKUP TAB ──────────────────────────────────────────── */
 
     function exportSettings() {
-        window.location.href = "/api/settings/export";
+        // Plain navigation cannot send the X-Api-Key header, so fetch as a blob and download it
+        var xhr = new XMLHttpRequest();
+        xhr.open("GET", "/api/settings/export");
+        var k = getApiKey();
+        if (k) xhr.setRequestHeader("X-Api-Key", k);
+        xhr.responseType = "blob";
+        xhr.onload = function () {
+            if (xhr.status === 200) {
+                var url = window.URL.createObjectURL(xhr.response);
+                var a = document.createElement("a");
+                a.href = url;
+                a.download = "alpaca_settings.json";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.URL.revokeObjectURL(url);
+            } else if (xhr.status === 401) {
+                $("#api-key-msg").text("API key required or wrong - enter it above").css("color", "#ff8080");
+            } else {
+                showAlert("#backup-status", "Export failed (HTTP " + xhr.status + ")", "danger");
+            }
+        };
+        xhr.onerror = function () { showAlert("#backup-status", "Export failed", "danger"); };
+        xhr.send();
     }
 
     function importSettings() {
@@ -572,7 +716,7 @@ var AlpacaApp = (function () {
                 if (d.success) {
                     showAlert("#backup-status", "Settings imported successfully. Reboot recommended.", "success");
                 } else {
-                    showAlert("#backup-status", "Import failed: " + (d.error || "unknown"), "danger");
+                    showAlertText("#backup-status", "Import failed: " + (d.error || "unknown"), "danger");
                 }
             }).fail(function () {
                 showAlert("#backup-status", "Import request failed", "danger");
@@ -605,6 +749,8 @@ var AlpacaApp = (function () {
         });
 
         initDeviceButtons();
+        $("#api-key-local").val(getApiKey());
+        $("#dome-driver").on("change", domeSections);
     }
 
     $(document).ready(init);
@@ -612,6 +758,7 @@ var AlpacaApp = (function () {
     /* ── PUBLIC API ──────────────────────────────────────────── */
 
     return {
+        setLocalApiKey: setLocalApiKey,
         refreshStatus: refreshStatus,
         scanWifi: scanWifi,
         connectWifi: connectWifi,

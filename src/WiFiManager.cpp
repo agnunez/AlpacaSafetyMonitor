@@ -1,4 +1,5 @@
 #include "WiFiManager.h"
+#include "ApiAuth.h"
 #include <ArduinoJson.h>
 #include <esp_wifi.h>
 
@@ -251,6 +252,7 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
         },
         nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (!apiRequireAuth(request)) return;
             // Guard: ignore if a connect is already pending
             if (_pendingConnect) {
                 request->send(200, "application/json",
@@ -290,6 +292,7 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
         [](AsyncWebServerRequest* request) {},
         nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (!apiRequireAuth(request)) return;
             DynamicJsonDocument doc(1024);
             DeserializationError err = deserializeJson(doc, data, len);
             if (err) {
@@ -326,6 +329,7 @@ void WiFiManagerCustom::registerEndpoints(AsyncWebServer* server)
         [](AsyncWebServerRequest* request) {},
         nullptr,
         [this](AsyncWebServerRequest* request, uint8_t* data, size_t len, size_t index, size_t total) {
+            if (!apiRequireAuth(request)) return;
             DynamicJsonDocument doc(256);
             DeserializationError err = deserializeJson(doc, data, len);
             if (err) {

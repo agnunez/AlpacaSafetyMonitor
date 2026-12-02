@@ -9,6 +9,8 @@
 #include "DomeController.h"
 #include "MqttClient.h"
 #include "OTAHandler.h"
+#include "ApiAuth.h"
+#include "PinValidation.h"
 
 #include "AlpacaServer.h"
 #include "SafetyMonitorDevice.h"
@@ -42,6 +44,7 @@ void setup()
 
     // Load configuration (applies defaults first, then loads saved config)
     settings.begin();
+    apiAuthInit(&settings);
 
     // Connect to WiFi (tries stored networks, falls back to captive portal)
     wifiManager.begin();
@@ -64,6 +67,7 @@ void setup()
 
     // Start ASCOM Alpaca server
     alpacaServer.begin(ALPACA_UDP_PORT, ALPACA_TCP_PORT);
+    alpacaServer.setAuthHook([](AsyncWebServerRequest* request) { return apiAuthorized(request); });
 
     // Register WiFi and OTA endpoints on the web server
     wifiManager.registerEndpoints(alpacaServer.getServerTCP());
@@ -74,6 +78,7 @@ void setup()
 
     // Settings export/import
     srv->on("/api/settings/export", HTTP_GET, [](AsyncWebServerRequest *request) {
+        if (!apiRequireAuth(request)) return;
         String json = settings.exportAllAsJson();
         AsyncWebServerResponse *response = request->beginResponse(200, "application/json", json);
         response->addHeader("Content-Disposition", "attachment; filename=\"alpaca_settings.json\"");
@@ -81,6 +86,7 @@ void setup()
     });
 
     AsyncCallbackJsonWebHandler* importHandler = new AsyncCallbackJsonWebHandler("/api/settings/import", [](AsyncWebServerRequest *request, JsonVariant& json) {
+        if (!apiRequireAuth(request)) return;
         String jsonStr;
         serializeJson(json, jsonStr);
         if (settings.importFromJson(jsonStr)) {
@@ -118,6 +124,7 @@ void setup()
         root["mlx90614_addr"] = hw.mlx90614_addr;
         root["wifi_led_pin"] = hw.wifi_led_pin;
         root["measure_interval_ms"] = hw.measure_interval_ms;
+        root["api_key_set"] = (hw.api_key[0] != '\0');   // never expose the key itself
         String out;
         serializeJson(doc, out);
         request->send(200, "application/json", out);
@@ -125,8 +132,17 @@ void setup()
 
     // Hardware config POST
     AsyncCallbackJsonWebHandler* hwHandler = new AsyncCallbackJsonWebHandler("/api/hardware", [](AsyncWebServerRequest *request, JsonVariant& json) {
+        if (!apiRequireAuth(request)) return;
         HardwareConfig& hw = settings.hardware();
         JsonObject obj = json.as<JsonObject>();
+        if (obj.containsKey("api_key")) {
+            const char* k = obj["api_key"] | "";
+            if (strlen(k) > sizeof(hw.api_key) - 1) {
+                request->send(400, "application/json", F("{\"error\":\"api_key too long (max 32)\"}"));
+                return;
+            }
+            strlcpy(hw.api_key, k, sizeof(hw.api_key));   // "" clears
+        }
         const char* h = obj["hostname"];
         if (h) strlcpy(hw.hostname, h, sizeof(hw.hostname));
         hw.i2c_sda = obj["i2c_sda"] | hw.i2c_sda;
@@ -142,7 +158,7 @@ void setup()
 
     // Safety thresholds GET
     srv->on("/api/safety", HTTP_GET, [](AsyncWebServerRequest *request) {
-        DynamicJsonDocument doc(1024);
+        DynamicJsonDocument doc(1536);
         JsonObject root = doc.to<JsonObject>();
         const SafetyConfig& sf = settings.safety();
 
@@ -152,6 +168,7 @@ void setup()
             obj["disarm"] = t.disarm_value;
             obj["weight"] = t.weight;
             obj["enabled"] = t.enabled;
+            obj["veto"] = t.veto;
         };
         writeThreshold(root, "temperature", sf.temperature);
         writeThreshold(root, "sky_temp", sf.sky_temp);
@@ -169,6 +186,7 @@ void setup()
 
     // Safety thresholds POST
     AsyncCallbackJsonWebHandler* sfHandler = new AsyncCallbackJsonWebHandler("/api/safety", [](AsyncWebServerRequest *request, JsonVariant& json) {
+        if (!apiRequireAuth(request)) return;
         SafetyConfig& sf = settings.safety();
         JsonObject obj = json.as<JsonObject>();
 
@@ -178,6 +196,7 @@ void setup()
                 t.disarm_value = th["disarm"] | t.disarm_value;
                 t.weight = th["weight"] | t.weight;
                 t.enabled = th["enabled"] | t.enabled;
+                t.veto = th["veto"] | t.veto;
             }
         };
         readThreshold(obj, "temperature", sf.temperature);
@@ -193,30 +212,53 @@ void setup()
     });
     srv->addHandler(sfHandler);
 
-    // Dome config GET (pins, timeouts, current state, endstops, override)
+    // Dome config GET (driver, pins, timing, live state)
     srv->on("/api/dome", HTTP_GET, [](AsyncWebServerRequest *request) {
-        DynamicJsonDocument doc(768);
+        DynamicJsonDocument doc(2048);
         JsonObject root = doc.to<JsonObject>();
         const DomeConfig& dm = settings.dome();
-        root["motor_open_pin"]     = dm.motor_open_pin;
-        root["motor_close_pin"]    = dm.motor_close_pin;
-        root["motor_power_pin"]    = dm.motor_power_pin;
+        root["driver_type"]        = dm.driver_type;
         root["endstop_open_pin"]   = dm.endstop_open_pin;
         root["endstop_close_pin"]  = dm.endstop_close_pin;
         root["endstop_active_low"] = dm.endstop_active_low;
+        root["hb_rpwm_pin"]        = dm.hb_rpwm_pin;
+        root["hb_lpwm_pin"]        = dm.hb_lpwm_pin;
+        root["hb_en_pin"]          = dm.hb_en_pin;
+        root["hb_is_r_pin"]        = dm.hb_is_r_pin;
+        root["hb_is_l_pin"]        = dm.hb_is_l_pin;
+        root["hb_pwm_freq"]        = dm.hb_pwm_freq;
+        root["hb_ramp_ms"]         = dm.hb_ramp_ms;
+        root["hb_max_duty_pct"]    = dm.hb_max_duty_pct;
+        root["hb_overcurrent_raw"] = dm.hb_overcurrent_raw;
+        root["hb_blanking_ms"]     = dm.hb_blanking_ms;
+        root["gate_pin"]           = dm.gate_pin;
+        root["gate_active_low"]    = dm.gate_active_low;
+        root["button_open_pin"]    = dm.button_open_pin;
+        root["button_close_pin"]   = dm.button_close_pin;
+        root["button_stop_pin"]    = dm.button_stop_pin;
+        root["beacon_pin"]         = dm.beacon_pin;
+        root["beacon_active_high"] = dm.beacon_active_high;
         root["move_timeout_ms"]    = dm.move_timeout_ms;
         root["reversal_ms"]        = dm.reversal_ms;
         root["debounce_ms"]        = dm.debounce_ms;
         root["retry_pause_ms"]     = dm.retry_pause_ms;
-        root["safety_override"]    = dm.safety_override;
+        root["prewarn_ms"]         = dm.prewarn_ms;
+        root["min_travel_ms"]      = dm.min_travel_ms;
+        root["endstop_release_ms"] = dm.endstop_release_ms;
+        root["override_expiry_s"]  = dm.override_expiry_s;
+        root["safety_override"]    = domeController.safetyOverride();   // RAM only
         root["unique_id"]          = dm.unique_id;
         // Live state
         int s = (int)domeController.shutterStatus();
         const char* names[] = {"Open","Closed","Opening","Closing","Error"};
         root["shutter_status"]  = s;
         root["shutter_name"]    = (s >= 0 && s <= 4) ? names[s] : "Unknown";
+        root["shutter_reason"]  = domeController.lastReason();
         root["endstop_open"]    = domeController.endstopOpen();
         root["endstop_closed"]  = domeController.endstopClosed();
+        root["running_driver_type"] = (int)domeController.runningDriverType();
+        root["driver_name"]     = domeController.driverName();
+        root["driver_fault"]    = (int)domeController.driverFault();
 
         String out;
         serializeJson(doc, out);
@@ -226,38 +268,92 @@ void setup()
     // Dome config POST
     AsyncCallbackJsonWebHandler* dmHandler = new AsyncCallbackJsonWebHandler("/api/dome",
         [](AsyncWebServerRequest *request, JsonVariant& json) {
+            if (!apiRequireAuth(request)) return;
             DomeConfig& dm = settings.dome();
             JsonObject obj = json.as<JsonObject>();
-            int8_t old_mo = dm.motor_open_pin;
-            int8_t old_mc = dm.motor_close_pin;
-            int8_t old_mp = dm.motor_power_pin;
-            int8_t old_eo = dm.endstop_open_pin;
-            int8_t old_ec = dm.endstop_close_pin;
+            DomeConfig nc = dm;   // candidate; only committed after validation
 
-            dm.motor_open_pin     = obj["motor_open_pin"]     | dm.motor_open_pin;
-            dm.motor_close_pin    = obj["motor_close_pin"]    | dm.motor_close_pin;
-            dm.motor_power_pin    = obj["motor_power_pin"]    | dm.motor_power_pin;
-            dm.endstop_open_pin   = obj["endstop_open_pin"]   | dm.endstop_open_pin;
-            dm.endstop_close_pin  = obj["endstop_close_pin"]  | dm.endstop_close_pin;
-            dm.endstop_active_low = obj["endstop_active_low"] | dm.endstop_active_low;
-            dm.move_timeout_ms    = obj["move_timeout_ms"]    | dm.move_timeout_ms;
-            dm.reversal_ms        = obj["reversal_ms"]        | dm.reversal_ms;
-            dm.debounce_ms        = obj["debounce_ms"]        | dm.debounce_ms;
-            dm.retry_pause_ms     = obj["retry_pause_ms"]     | dm.retry_pause_ms;
-            if (obj.containsKey("safety_override")) {
-                bool v = obj["safety_override"] | dm.safety_override;
-                domeController.setSafetyOverride(v);  // also persists
+            auto bad = [request](const char* msg) {
+                DynamicJsonDocument d(256);
+                d["error"] = msg;
+                String out;
+                serializeJson(d, out);
+                request->send(400, "application/json", out);
+            };
+
+            bool driverChanged = false;
+            if (obj.containsKey("driver_type")) {
+                int v = obj["driver_type"] | -1;
+                if (v < 0 || v > 2) { bad("invalid driver_type"); return; }
+                nc.driver_type = (uint8_t)v;
+                driverChanged = (nc.driver_type != dm.driver_type);
+            }
+            if (driverChanged) {
+                if (domeController.isMoving()) { bad("roof must be idle to change driver type"); return; }
+                if (!(obj["confirm_driver_change"] | false)) {
+                    bad("confirm_driver_change required to change driver type");
+                    return;
+                }
             }
 
+            nc.endstop_open_pin   = obj["endstop_open_pin"]   | nc.endstop_open_pin;
+            nc.endstop_close_pin  = obj["endstop_close_pin"]  | nc.endstop_close_pin;
+            nc.endstop_active_low = obj["endstop_active_low"] | nc.endstop_active_low;
+            nc.hb_rpwm_pin        = obj["hb_rpwm_pin"]        | nc.hb_rpwm_pin;
+            nc.hb_lpwm_pin        = obj["hb_lpwm_pin"]        | nc.hb_lpwm_pin;
+            nc.hb_en_pin          = obj["hb_en_pin"]          | nc.hb_en_pin;
+            nc.hb_is_r_pin        = obj["hb_is_r_pin"]        | nc.hb_is_r_pin;
+            nc.hb_is_l_pin        = obj["hb_is_l_pin"]        | nc.hb_is_l_pin;
+            nc.hb_pwm_freq        = obj["hb_pwm_freq"]        | nc.hb_pwm_freq;
+            nc.hb_ramp_ms         = obj["hb_ramp_ms"]         | nc.hb_ramp_ms;
+            nc.hb_max_duty_pct    = obj["hb_max_duty_pct"]    | nc.hb_max_duty_pct;
+            nc.hb_overcurrent_raw = obj["hb_overcurrent_raw"] | nc.hb_overcurrent_raw;
+            nc.hb_blanking_ms     = obj["hb_blanking_ms"]     | nc.hb_blanking_ms;
+            nc.gate_pin           = obj["gate_pin"]           | nc.gate_pin;
+            nc.gate_active_low    = obj["gate_active_low"]    | nc.gate_active_low;
+            nc.button_open_pin    = obj["button_open_pin"]    | nc.button_open_pin;
+            nc.button_close_pin   = obj["button_close_pin"]   | nc.button_close_pin;
+            nc.button_stop_pin    = obj["button_stop_pin"]    | nc.button_stop_pin;
+            nc.beacon_pin         = obj["beacon_pin"]         | nc.beacon_pin;
+            nc.beacon_active_high = obj["beacon_active_high"] | nc.beacon_active_high;
+            nc.move_timeout_ms    = obj["move_timeout_ms"]    | nc.move_timeout_ms;
+            nc.reversal_ms        = obj["reversal_ms"]        | nc.reversal_ms;
+            nc.debounce_ms        = obj["debounce_ms"]        | nc.debounce_ms;
+            nc.retry_pause_ms     = obj["retry_pause_ms"]     | nc.retry_pause_ms;
+            nc.prewarn_ms         = obj["prewarn_ms"]         | nc.prewarn_ms;
+            nc.min_travel_ms      = obj["min_travel_ms"]      | nc.min_travel_ms;
+            nc.endstop_release_ms = obj["endstop_release_ms"] | nc.endstop_release_ms;
+            nc.override_expiry_s  = obj["override_expiry_s"]  | nc.override_expiry_s;
+
+            char verr[96];
+            if (!validateDomeConfig(nc, settings.hardware(), verr, sizeof(verr))) {
+                bad(verr);
+                return;
+            }
+
+            // Anything except the timing parameters needs a reboot to take effect
+            bool reboot_required = driverChanged ||
+                nc.endstop_open_pin != dm.endstop_open_pin || nc.endstop_close_pin != dm.endstop_close_pin ||
+                nc.endstop_active_low != dm.endstop_active_low ||
+                nc.hb_rpwm_pin != dm.hb_rpwm_pin || nc.hb_lpwm_pin != dm.hb_lpwm_pin ||
+                nc.hb_en_pin != dm.hb_en_pin || nc.hb_is_r_pin != dm.hb_is_r_pin ||
+                nc.hb_is_l_pin != dm.hb_is_l_pin || nc.hb_pwm_freq != dm.hb_pwm_freq ||
+                nc.hb_ramp_ms != dm.hb_ramp_ms || nc.hb_max_duty_pct != dm.hb_max_duty_pct ||
+                nc.hb_overcurrent_raw != dm.hb_overcurrent_raw || nc.hb_blanking_ms != dm.hb_blanking_ms ||
+                nc.gate_pin != dm.gate_pin || nc.gate_active_low != dm.gate_active_low ||
+                nc.button_open_pin != dm.button_open_pin || nc.button_close_pin != dm.button_close_pin ||
+                nc.button_stop_pin != dm.button_stop_pin || nc.beacon_pin != dm.beacon_pin ||
+                nc.beacon_active_high != dm.beacon_active_high;
+
+            dm = nc;
             settings.saveDomeToNVS();
 
-            bool reboot_required = (old_mo != dm.motor_open_pin) ||
-                                   (old_mc != dm.motor_close_pin) ||
-                                   (old_mp != dm.motor_power_pin) ||
-                                   (old_eo != dm.endstop_open_pin) ||
-                                   (old_ec != dm.endstop_close_pin);
+            // Safety override is RAM-only (expires automatically)
+            if (obj.containsKey("safety_override")) {
+                domeController.setSafetyOverride(obj["safety_override"] | false);
+            }
 
-            // Hot-reload timeouts (safe at runtime)
+            // Hot-reload timing parameters (driver type and pins apply after reboot)
             domeController.reloadTimeoutsFromSettings();
 
             char resp[64];
@@ -286,6 +382,7 @@ void setup()
 
     // MQTT config POST
     AsyncCallbackJsonWebHandler* mqHandler = new AsyncCallbackJsonWebHandler("/api/mqtt", [](AsyncWebServerRequest *request, JsonVariant& json) {
+        if (!apiRequireAuth(request)) return;
         MqttConfig& mq = settings.mqtt();
         JsonObject obj = json.as<JsonObject>();
         mq.enabled = obj["enabled"] | mq.enabled;

@@ -78,17 +78,26 @@ void AlpacaServer::_registerCallbacks()
     _serverTCP->on("/jsondata", HTTP_GET, LHF(_getJsondata));
     _serverTCP->on("/links", HTTP_GET, LHF(_getLinks));
     AsyncCallbackJsonWebHandler* jsonhandler = new AsyncCallbackJsonWebHandler("/jsondata", [this](AsyncWebServerRequest *request, JsonVariant& json){
+       if (!this->authorize(request)) return;
        JsonObject jsonObj = json.as<JsonObject>();
        this->_readJson(jsonObj);
        request->send(200, F("application/json"), F("{\"received\":\"true\"}"));
     });
     _serverTCP->addHandler(jsonhandler);
     _serverTCP->on("/save_settings", HTTP_GET, [this](AsyncWebServerRequest *request) {
+        if (!this->authorize(request)) return;
         if (this->saveSettings())
             request->send(200,"application/json",F("{\"saved\":true}"));
         else
             request->send(400,"application/json",F("{\"saved\":false}"));
     });
+}
+
+bool AlpacaServer::authorize(AsyncWebServerRequest *request)
+{
+    if (!_authHook || _authHook(request)) return true;
+    request->send(401, "application/json", F("{\"error\":\"api key required\"}"));
+    return false;
 }
 
 void AlpacaServer::_getApiVersions(AsyncWebServerRequest *request){

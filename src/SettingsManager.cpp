@@ -1,4 +1,5 @@
 #include "SettingsManager.h"
+#include "PinValidation.h"
 
 bool SettingsManager::begin()
 {
@@ -30,27 +31,46 @@ void SettingsManager::applyDefaults()
     _hw.wifi_led_pin = DEFAULT_WIFI_LED_PIN;
     _hw.measure_interval_ms = DEFAULT_MEASURE_INTERVAL_MS;
     strlcpy(_hw.hostname, DEFAULT_HOSTNAME, sizeof(_hw.hostname));
+    memset(_hw.api_key, 0, sizeof(_hw.api_key));
 
     // Dome
-    _dome.motor_open_pin     = DEFAULT_DOME_MOTOR_OPEN_PIN;
-    _dome.motor_close_pin    = DEFAULT_DOME_MOTOR_CLOSE_PIN;
-    _dome.motor_power_pin    = DEFAULT_DOME_MOTOR_POWER_PIN;
+    _dome.driver_type        = DEFAULT_DOME_DRIVER_TYPE;
     _dome.endstop_open_pin   = DEFAULT_DOME_ENDSTOP_OPEN_PIN;
     _dome.endstop_close_pin  = DEFAULT_DOME_ENDSTOP_CLOSE_PIN;
     _dome.endstop_active_low = DEFAULT_DOME_ENDSTOP_ACTIVE_LOW;
+    _dome.hb_rpwm_pin        = DEFAULT_HB_RPWM_PIN;
+    _dome.hb_lpwm_pin        = DEFAULT_HB_LPWM_PIN;
+    _dome.hb_en_pin          = DEFAULT_HB_EN_PIN;
+    _dome.hb_is_r_pin        = DEFAULT_HB_IS_R_PIN;
+    _dome.hb_is_l_pin        = DEFAULT_HB_IS_L_PIN;
+    _dome.hb_pwm_freq        = DEFAULT_HB_PWM_FREQ;
+    _dome.hb_ramp_ms         = DEFAULT_HB_RAMP_MS;
+    _dome.hb_max_duty_pct    = DEFAULT_HB_MAX_DUTY_PCT;
+    _dome.hb_overcurrent_raw = DEFAULT_HB_OVERCURRENT_RAW;
+    _dome.hb_blanking_ms     = DEFAULT_HB_BLANKING_MS;
+    _dome.gate_pin           = DEFAULT_GATE_PIN;
+    _dome.gate_active_low    = DEFAULT_GATE_ACTIVE_LOW;
+    _dome.button_open_pin    = DEFAULT_BUTTON_OPEN_PIN;
+    _dome.button_close_pin   = DEFAULT_BUTTON_CLOSE_PIN;
+    _dome.button_stop_pin    = DEFAULT_BUTTON_STOP_PIN;
+    _dome.beacon_pin         = DEFAULT_BEACON_PIN;
+    _dome.beacon_active_high = DEFAULT_BEACON_ACTIVE_HIGH;
     _dome.move_timeout_ms    = DEFAULT_DOME_MOVE_TIMEOUT_MS;
     _dome.reversal_ms        = DEFAULT_DOME_REVERSAL_MS;
     _dome.debounce_ms        = DEFAULT_DOME_DEBOUNCE_MS;
     _dome.retry_pause_ms     = DEFAULT_DOME_RETRY_PAUSE_MS;
-    _dome.safety_override    = DEFAULT_DOME_SAFETY_OVERRIDE;
+    _dome.prewarn_ms         = DEFAULT_DOME_PREWARN_MS;
+    _dome.min_travel_ms      = DEFAULT_DOME_MIN_TRAVEL_MS;
+    _dome.endstop_release_ms = DEFAULT_DOME_ENDSTOP_RELEASE_MS;
+    _dome.override_expiry_s  = DEFAULT_DOME_OVERRIDE_EXPIRY_S;
     _dome.last_state         = 4;  // Error
     memset(_dome.unique_id, 0, sizeof(_dome.unique_id));
 
     // Safety thresholds with hysteresis
-    _safety.temperature = { DEFAULT_TEMP_ARM, DEFAULT_TEMP_DISARM, DEFAULT_TEMP_WEIGHT, true };
-    _safety.sky_temp    = { DEFAULT_SKY_ARM, DEFAULT_SKY_DISARM, DEFAULT_SKY_WEIGHT, true };
-    _safety.humidity    = { DEFAULT_HUMID_ARM, DEFAULT_HUMID_DISARM, DEFAULT_HUMID_WEIGHT, true };
-    _safety.dew_margin  = { DEFAULT_DEW_ARM, DEFAULT_DEW_DISARM, DEFAULT_DEW_WEIGHT, true };
+    _safety.temperature = { DEFAULT_TEMP_ARM, DEFAULT_TEMP_DISARM, DEFAULT_TEMP_WEIGHT, true, DEFAULT_TEMP_VETO };
+    _safety.sky_temp    = { DEFAULT_SKY_ARM, DEFAULT_SKY_DISARM, DEFAULT_SKY_WEIGHT, true, DEFAULT_SKY_VETO };
+    _safety.humidity    = { DEFAULT_HUMID_ARM, DEFAULT_HUMID_DISARM, DEFAULT_HUMID_WEIGHT, true, DEFAULT_HUMID_VETO };
+    _safety.dew_margin  = { DEFAULT_DEW_ARM, DEFAULT_DEW_DISARM, DEFAULT_DEW_WEIGHT, true, DEFAULT_DEW_VETO };
     _safety.delay_to_open_s = DEFAULT_DELAY_TO_OPEN;
     _safety.delay_to_close_s = DEFAULT_DELAY_TO_CLOSE;
     _safety.trend_window_s = DEFAULT_TREND_WINDOW_S;
@@ -138,6 +158,7 @@ void SettingsManager::_writeHardwareJson(JsonObject& obj)
     obj["wifi_led_pin"] = _hw.wifi_led_pin;
     obj["measure_interval_ms"] = _hw.measure_interval_ms;
     obj["hostname"] = _hw.hostname;
+    obj["api_key"] = _hw.api_key;
 }
 
 void SettingsManager::_readHardwareJson(JsonObject& obj)
@@ -150,39 +171,77 @@ void SettingsManager::_readHardwareJson(JsonObject& obj)
     _hw.measure_interval_ms = obj["measure_interval_ms"] | _hw.measure_interval_ms;
     const char* hostname = obj["hostname"];
     if (hostname) strlcpy(_hw.hostname, hostname, sizeof(_hw.hostname));
+    const char* apikey = obj["api_key"];
+    if (apikey) strlcpy(_hw.api_key, apikey, sizeof(_hw.api_key));
 }
 
 void SettingsManager::_writeDomeJson(JsonObject& obj)
 {
-    obj["motor_open_pin"]     = _dome.motor_open_pin;
-    obj["motor_close_pin"]    = _dome.motor_close_pin;
-    obj["motor_power_pin"]    = _dome.motor_power_pin;
-    obj["endstop_open_pin"]   = _dome.endstop_open_pin;
-    obj["endstop_close_pin"]  = _dome.endstop_close_pin;
+    obj["driver_type"] = _dome.driver_type;
+    obj["endstop_open_pin"] = _dome.endstop_open_pin;
+    obj["endstop_close_pin"] = _dome.endstop_close_pin;
     obj["endstop_active_low"] = _dome.endstop_active_low;
-    obj["move_timeout_ms"]    = _dome.move_timeout_ms;
-    obj["reversal_ms"]        = _dome.reversal_ms;
-    obj["debounce_ms"]        = _dome.debounce_ms;
-    obj["retry_pause_ms"]     = _dome.retry_pause_ms;
-    obj["safety_override"]    = _dome.safety_override;
-    obj["unique_id"]          = _dome.unique_id;
+    obj["hb_rpwm_pin"] = _dome.hb_rpwm_pin;
+    obj["hb_lpwm_pin"] = _dome.hb_lpwm_pin;
+    obj["hb_en_pin"] = _dome.hb_en_pin;
+    obj["hb_is_r_pin"] = _dome.hb_is_r_pin;
+    obj["hb_is_l_pin"] = _dome.hb_is_l_pin;
+    obj["hb_pwm_freq"] = _dome.hb_pwm_freq;
+    obj["hb_ramp_ms"] = _dome.hb_ramp_ms;
+    obj["hb_max_duty_pct"] = _dome.hb_max_duty_pct;
+    obj["hb_overcurrent_raw"] = _dome.hb_overcurrent_raw;
+    obj["hb_blanking_ms"] = _dome.hb_blanking_ms;
+    obj["gate_pin"] = _dome.gate_pin;
+    obj["gate_active_low"] = _dome.gate_active_low;
+    obj["button_open_pin"] = _dome.button_open_pin;
+    obj["button_close_pin"] = _dome.button_close_pin;
+    obj["button_stop_pin"] = _dome.button_stop_pin;
+    obj["beacon_pin"] = _dome.beacon_pin;
+    obj["beacon_active_high"] = _dome.beacon_active_high;
+    obj["move_timeout_ms"] = _dome.move_timeout_ms;
+    obj["reversal_ms"] = _dome.reversal_ms;
+    obj["debounce_ms"] = _dome.debounce_ms;
+    obj["retry_pause_ms"] = _dome.retry_pause_ms;
+    obj["prewarn_ms"] = _dome.prewarn_ms;
+    obj["min_travel_ms"] = _dome.min_travel_ms;
+    obj["endstop_release_ms"] = _dome.endstop_release_ms;
+    obj["override_expiry_s"] = _dome.override_expiry_s;
+    obj["unique_id"] = _dome.unique_id;   // informational; never imported
 }
 
 void SettingsManager::_readDomeJson(JsonObject& obj)
 {
-    _dome.motor_open_pin     = obj["motor_open_pin"]     | _dome.motor_open_pin;
-    _dome.motor_close_pin    = obj["motor_close_pin"]    | _dome.motor_close_pin;
-    _dome.motor_power_pin    = obj["motor_power_pin"]    | _dome.motor_power_pin;
-    _dome.endstop_open_pin   = obj["endstop_open_pin"]   | _dome.endstop_open_pin;
-    _dome.endstop_close_pin  = obj["endstop_close_pin"]  | _dome.endstop_close_pin;
+    // NOTE: unique_id is deliberately NOT read (import must not overwrite device identity)
+    int dt = obj["driver_type"] | (int)_dome.driver_type;
+    _dome.driver_type = (dt >= 0 && dt <= 2) ? (uint8_t)dt : 0;
+    _dome.endstop_open_pin = obj["endstop_open_pin"] | _dome.endstop_open_pin;
+    _dome.endstop_close_pin = obj["endstop_close_pin"] | _dome.endstop_close_pin;
     _dome.endstop_active_low = obj["endstop_active_low"] | _dome.endstop_active_low;
-    _dome.move_timeout_ms    = obj["move_timeout_ms"]    | _dome.move_timeout_ms;
-    _dome.reversal_ms        = obj["reversal_ms"]        | _dome.reversal_ms;
-    _dome.debounce_ms        = obj["debounce_ms"]        | _dome.debounce_ms;
-    _dome.retry_pause_ms     = obj["retry_pause_ms"]     | _dome.retry_pause_ms;
-    _dome.safety_override    = obj["safety_override"]    | _dome.safety_override;
-    const char* uid = obj["unique_id"];
-    if (uid) strlcpy(_dome.unique_id, uid, sizeof(_dome.unique_id));
+    _dome.hb_rpwm_pin = obj["hb_rpwm_pin"] | _dome.hb_rpwm_pin;
+    _dome.hb_lpwm_pin = obj["hb_lpwm_pin"] | _dome.hb_lpwm_pin;
+    _dome.hb_en_pin = obj["hb_en_pin"] | _dome.hb_en_pin;
+    _dome.hb_is_r_pin = obj["hb_is_r_pin"] | _dome.hb_is_r_pin;
+    _dome.hb_is_l_pin = obj["hb_is_l_pin"] | _dome.hb_is_l_pin;
+    _dome.hb_pwm_freq = obj["hb_pwm_freq"] | _dome.hb_pwm_freq;
+    _dome.hb_ramp_ms = obj["hb_ramp_ms"] | _dome.hb_ramp_ms;
+    _dome.hb_max_duty_pct = obj["hb_max_duty_pct"] | _dome.hb_max_duty_pct;
+    _dome.hb_overcurrent_raw = obj["hb_overcurrent_raw"] | _dome.hb_overcurrent_raw;
+    _dome.hb_blanking_ms = obj["hb_blanking_ms"] | _dome.hb_blanking_ms;
+    _dome.gate_pin = obj["gate_pin"] | _dome.gate_pin;
+    _dome.gate_active_low = obj["gate_active_low"] | _dome.gate_active_low;
+    _dome.button_open_pin = obj["button_open_pin"] | _dome.button_open_pin;
+    _dome.button_close_pin = obj["button_close_pin"] | _dome.button_close_pin;
+    _dome.button_stop_pin = obj["button_stop_pin"] | _dome.button_stop_pin;
+    _dome.beacon_pin = obj["beacon_pin"] | _dome.beacon_pin;
+    _dome.beacon_active_high = obj["beacon_active_high"] | _dome.beacon_active_high;
+    _dome.move_timeout_ms = obj["move_timeout_ms"] | _dome.move_timeout_ms;
+    _dome.reversal_ms = obj["reversal_ms"] | _dome.reversal_ms;
+    _dome.debounce_ms = obj["debounce_ms"] | _dome.debounce_ms;
+    _dome.retry_pause_ms = obj["retry_pause_ms"] | _dome.retry_pause_ms;
+    _dome.prewarn_ms = obj["prewarn_ms"] | _dome.prewarn_ms;
+    _dome.min_travel_ms = obj["min_travel_ms"] | _dome.min_travel_ms;
+    _dome.endstop_release_ms = obj["endstop_release_ms"] | _dome.endstop_release_ms;
+    _dome.override_expiry_s = obj["override_expiry_s"] | _dome.override_expiry_s;
 }
 
 void SettingsManager::_generateDomeUUID(char* out, size_t out_size)
@@ -210,18 +269,37 @@ bool SettingsManager::loadDomeFromNVS()
         return false;
     }
 
-    _dome.motor_open_pin     = _nvs.getChar("mo_pin",  _dome.motor_open_pin);
-    _dome.motor_close_pin    = _nvs.getChar("mc_pin",  _dome.motor_close_pin);
-    _dome.motor_power_pin    = _nvs.getChar("mp_pin",  _dome.motor_power_pin);
-    _dome.endstop_open_pin   = _nvs.getChar("eo_pin",  _dome.endstop_open_pin);
-    _dome.endstop_close_pin  = _nvs.getChar("ec_pin",  _dome.endstop_close_pin);
+    uint8_t dt = _nvs.getUChar("drv_type", _dome.driver_type);
+    _dome.driver_type = (dt <= 2) ? dt : 0;   // unknown value -> None
+    _dome.endstop_open_pin = _nvs.getChar("eo_pin", _dome.endstop_open_pin);
+    _dome.endstop_close_pin = _nvs.getChar("ec_pin", _dome.endstop_close_pin);
     _dome.endstop_active_low = _nvs.getBool("e_actlow", _dome.endstop_active_low);
-    _dome.move_timeout_ms    = _nvs.getULong("t_move",  _dome.move_timeout_ms);
-    _dome.reversal_ms        = _nvs.getULong("t_rev",   _dome.reversal_ms);
-    _dome.debounce_ms        = _nvs.getULong("t_deb",   _dome.debounce_ms);
-    _dome.retry_pause_ms     = _nvs.getULong("t_retry", _dome.retry_pause_ms);
-    _dome.safety_override    = _nvs.getBool("sf_ovr",   _dome.safety_override);
-    _dome.last_state         = _nvs.getUChar("state",   _dome.last_state);
+    _dome.hb_rpwm_pin = _nvs.getChar("hb_rpwm", _dome.hb_rpwm_pin);
+    _dome.hb_lpwm_pin = _nvs.getChar("hb_lpwm", _dome.hb_lpwm_pin);
+    _dome.hb_en_pin = _nvs.getChar("hb_en", _dome.hb_en_pin);
+    _dome.hb_is_r_pin = _nvs.getChar("hb_isr", _dome.hb_is_r_pin);
+    _dome.hb_is_l_pin = _nvs.getChar("hb_isl", _dome.hb_is_l_pin);
+    _dome.hb_pwm_freq = _nvs.getULong("hb_freq", _dome.hb_pwm_freq);
+    _dome.hb_ramp_ms = _nvs.getULong("hb_ramp", _dome.hb_ramp_ms);
+    _dome.hb_max_duty_pct = _nvs.getUChar("hb_duty", _dome.hb_max_duty_pct);
+    _dome.hb_overcurrent_raw = _nvs.getUShort("hb_ocraw", _dome.hb_overcurrent_raw);
+    _dome.hb_blanking_ms = _nvs.getULong("hb_blank", _dome.hb_blanking_ms);
+    _dome.gate_pin = _nvs.getChar("gate_pin", _dome.gate_pin);
+    _dome.gate_active_low = _nvs.getBool("gate_alow", _dome.gate_active_low);
+    _dome.button_open_pin = _nvs.getChar("btn_open", _dome.button_open_pin);
+    _dome.button_close_pin = _nvs.getChar("btn_close", _dome.button_close_pin);
+    _dome.button_stop_pin = _nvs.getChar("btn_stop", _dome.button_stop_pin);
+    _dome.beacon_pin = _nvs.getChar("bcn_pin", _dome.beacon_pin);
+    _dome.beacon_active_high = _nvs.getBool("bcn_ahigh", _dome.beacon_active_high);
+    _dome.move_timeout_ms = _nvs.getULong("t_move", _dome.move_timeout_ms);
+    _dome.reversal_ms = _nvs.getULong("t_rev", _dome.reversal_ms);
+    _dome.debounce_ms = _nvs.getULong("t_deb", _dome.debounce_ms);
+    _dome.retry_pause_ms = _nvs.getULong("t_retry", _dome.retry_pause_ms);
+    _dome.prewarn_ms = _nvs.getULong("t_prewarn", _dome.prewarn_ms);
+    _dome.min_travel_ms = _nvs.getULong("t_mintrv", _dome.min_travel_ms);
+    _dome.endstop_release_ms = _nvs.getULong("t_estrel", _dome.endstop_release_ms);
+    _dome.override_expiry_s = _nvs.getULong("ovr_exp_s", _dome.override_expiry_s);
+    _dome.last_state = _nvs.getUChar("state", _dome.last_state);
 
     String uid = _nvs.getString("uid", "");
     if (uid.length() == 32) {
@@ -247,18 +325,36 @@ bool SettingsManager::saveDomeToNVS()
     if (!_nvs.begin(NVS_NAMESPACE_DOME, false)) {
         return false;
     }
-    _nvs.putChar ("mo_pin",   _dome.motor_open_pin);
-    _nvs.putChar ("mc_pin",   _dome.motor_close_pin);
-    _nvs.putChar ("mp_pin",   _dome.motor_power_pin);
-    _nvs.putChar ("eo_pin",   _dome.endstop_open_pin);
-    _nvs.putChar ("ec_pin",   _dome.endstop_close_pin);
-    _nvs.putBool ("e_actlow", _dome.endstop_active_low);
-    _nvs.putULong("t_move",   _dome.move_timeout_ms);
-    _nvs.putULong("t_rev",    _dome.reversal_ms);
-    _nvs.putULong("t_deb",    _dome.debounce_ms);
-    _nvs.putULong("t_retry",  _dome.retry_pause_ms);
-    _nvs.putBool ("sf_ovr",   _dome.safety_override);
-    _nvs.putUChar("state",    _dome.last_state);
+    _nvs.putUChar("drv_type", _dome.driver_type);
+    _nvs.putChar("eo_pin", _dome.endstop_open_pin);
+    _nvs.putChar("ec_pin", _dome.endstop_close_pin);
+    _nvs.putBool("e_actlow", _dome.endstop_active_low);
+    _nvs.putChar("hb_rpwm", _dome.hb_rpwm_pin);
+    _nvs.putChar("hb_lpwm", _dome.hb_lpwm_pin);
+    _nvs.putChar("hb_en", _dome.hb_en_pin);
+    _nvs.putChar("hb_isr", _dome.hb_is_r_pin);
+    _nvs.putChar("hb_isl", _dome.hb_is_l_pin);
+    _nvs.putULong("hb_freq", _dome.hb_pwm_freq);
+    _nvs.putULong("hb_ramp", _dome.hb_ramp_ms);
+    _nvs.putUChar("hb_duty", _dome.hb_max_duty_pct);
+    _nvs.putUShort("hb_ocraw", _dome.hb_overcurrent_raw);
+    _nvs.putULong("hb_blank", _dome.hb_blanking_ms);
+    _nvs.putChar("gate_pin", _dome.gate_pin);
+    _nvs.putBool("gate_alow", _dome.gate_active_low);
+    _nvs.putChar("btn_open", _dome.button_open_pin);
+    _nvs.putChar("btn_close", _dome.button_close_pin);
+    _nvs.putChar("btn_stop", _dome.button_stop_pin);
+    _nvs.putChar("bcn_pin", _dome.beacon_pin);
+    _nvs.putBool("bcn_ahigh", _dome.beacon_active_high);
+    _nvs.putULong("t_move", _dome.move_timeout_ms);
+    _nvs.putULong("t_rev", _dome.reversal_ms);
+    _nvs.putULong("t_deb", _dome.debounce_ms);
+    _nvs.putULong("t_retry", _dome.retry_pause_ms);
+    _nvs.putULong("t_prewarn", _dome.prewarn_ms);
+    _nvs.putULong("t_mintrv", _dome.min_travel_ms);
+    _nvs.putULong("t_estrel", _dome.endstop_release_ms);
+    _nvs.putULong("ovr_exp_s", _dome.override_expiry_s);
+    _nvs.putUChar("state", _dome.last_state);
     if (strlen(_dome.unique_id) == 32) {
         _nvs.putString("uid", _dome.unique_id);
     }
@@ -275,15 +371,6 @@ bool SettingsManager::saveDomeStateToNVS(uint8_t state)
     return true;
 }
 
-bool SettingsManager::saveDomeOverrideToNVS(bool override)
-{
-    _dome.safety_override = override;
-    if (!_nvs.begin(NVS_NAMESPACE_DOME, false)) return false;
-    _nvs.putBool("sf_ovr", override);
-    _nvs.end();
-    return true;
-}
-
 static void writeThresholdJson(JsonObject& obj, const char* name, const SafetyThreshold& t)
 {
     JsonObject th = obj.createNestedObject(name);
@@ -291,6 +378,7 @@ static void writeThresholdJson(JsonObject& obj, const char* name, const SafetyTh
     th["disarm"] = t.disarm_value;
     th["weight"] = t.weight;
     th["enabled"] = t.enabled;
+    th["veto"] = t.veto;
 }
 
 static void readThresholdJson(JsonObject& obj, const char* name, SafetyThreshold& t)
@@ -300,6 +388,7 @@ static void readThresholdJson(JsonObject& obj, const char* name, SafetyThreshold
         t.disarm_value = th["disarm"] | t.disarm_value;
         t.weight = th["weight"] | t.weight;
         t.enabled = th["enabled"] | t.enabled;
+        t.veto = th["veto"] | t.veto;
     }
 }
 
@@ -361,7 +450,7 @@ bool SettingsManager::loadSettings()
         return false;
     }
 
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(6144);
     DeserializationError error = deserializeJson(doc, file);
     file.close();
 
@@ -383,7 +472,7 @@ bool SettingsManager::loadSettings()
 
 bool SettingsManager::saveSettings()
 {
-    DynamicJsonDocument doc(4096);
+    DynamicJsonDocument doc(6144);
     JsonObject root = doc.to<JsonObject>();
 
     JsonObject hw = root.createNestedObject("hardware");
@@ -413,7 +502,7 @@ bool SettingsManager::saveSettings()
 
 String SettingsManager::exportAllAsJson()
 {
-    DynamicJsonDocument doc(6144);
+    DynamicJsonDocument doc(8192);
     JsonObject root = doc.to<JsonObject>();
 
     // App settings
@@ -446,7 +535,7 @@ String SettingsManager::exportAllAsJson()
 
 bool SettingsManager::importFromJson(const String& json)
 {
-    DynamicJsonDocument doc(6144);
+    DynamicJsonDocument doc(8192);
     DeserializationError error = deserializeJson(doc, json);
     if (error) {
         Serial.print(F("# SettingsManager: Import parse error: "));
@@ -463,7 +552,17 @@ bool SettingsManager::importFromJson(const String& json)
     }
 
     if (JsonObject hw_obj = root["hardware"]) _readHardwareJson(hw_obj);
-    if (JsonObject dm_obj = root["dome"])     { _readDomeJson(dm_obj); saveDomeToNVS(); }
+    if (JsonObject dm_obj = root["dome"]) {
+        DomeConfig backup = _dome;
+        _readDomeJson(dm_obj);
+        char verr[96];
+        if (!validateDomeConfig(_dome, _hw, verr, sizeof(verr))) {
+            Serial.printf("# SettingsManager: Import rejected, invalid dome config: %s\n", verr);
+            _dome = backup;
+            return false;
+        }
+        saveDomeToNVS();
+    }
     if (JsonObject sf_obj = root["safety"])   _readSafetyJson(sf_obj);
     if (JsonObject mq_obj = root["mqtt"])     _readMqttJson(mq_obj);
 

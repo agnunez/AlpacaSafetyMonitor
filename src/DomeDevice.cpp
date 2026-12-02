@@ -1,4 +1,5 @@
 #include "DomeDevice.h"
+#include "ApiAuth.h"
 
 uint8_t DomeDevice::_n_devices = 0;
 DomeDevice* DomeDevice::_device_array[4] = { nullptr, nullptr, nullptr, nullptr };
@@ -32,8 +33,8 @@ void DomeDevice::aGetCanSyncAzimuth(AsyncWebServerRequest *r) { _alpacaServer->r
 
 // ----- State -----
 void DomeDevice::aGetSlewing(AsyncWebServerRequest *r) {
-    // Per spec: roll-off roof with shutter only never reports Slewing
-    _alpacaServer->respond(r, false);
+    ShutterStatus st = _ctrl.shutterStatus();
+    _alpacaServer->respond(r, st == ShutterStatus::Opening || st == ShutterStatus::Closing);
 }
 
 void DomeDevice::aGetSlaved(AsyncWebServerRequest *r) {
@@ -66,32 +67,37 @@ void DomeDevice::aGetAtPark(AsyncWebServerRequest *r) {
 }
 
 // ----- Commands -----
+static const char* commandErrorText(DomeCommandResult res)
+{
+    switch (res) {
+        case DomeCommandResult::BlockedBySafety:       return "Unsafe conditions; opening blocked";
+        case DomeCommandResult::HardwareNotConfigured: return "Dome hardware not configured";
+        case DomeCommandResult::Faulted:               return "Roof fault, both endstops active or STOP pressed";
+        case DomeCommandResult::Busy:                  return "Roof busy";
+        case DomeCommandResult::NotSupported:          return "gate driver cannot stop mid-travel";
+        default:                                       return nullptr;
+    }
+}
+
 void DomeDevice::aPutOpenShutter(AsyncWebServerRequest *r) {
     DomeCommandResult res = _ctrl.openShutter();
-    if (res == DomeCommandResult::BlockedBySafety) {
-        _alpacaServer->respond(r, nullptr, InvalidOperationException,
-                               "Unsafe conditions; opening blocked");
-    } else if (res == DomeCommandResult::HardwareNotConfigured) {
-        _alpacaServer->respond(r, nullptr, InvalidOperationException,
-                               "Dome hardware not configured");
-    } else {
-        _alpacaServer->respond(r, nullptr);
-    }
+    const char* msg = commandErrorText(res);
+    if (msg) _alpacaServer->respond(r, nullptr, InvalidOperationException, msg);
+    else     _alpacaServer->respond(r, nullptr);
 }
 
 void DomeDevice::aPutCloseShutter(AsyncWebServerRequest *r) {
     DomeCommandResult res = _ctrl.closeShutter();
-    if (res == DomeCommandResult::HardwareNotConfigured) {
-        _alpacaServer->respond(r, nullptr, InvalidOperationException,
-                               "Dome hardware not configured");
-    } else {
-        _alpacaServer->respond(r, nullptr);
-    }
+    const char* msg = commandErrorText(res);
+    if (msg) _alpacaServer->respond(r, nullptr, InvalidOperationException, msg);
+    else     _alpacaServer->respond(r, nullptr);
 }
 
 void DomeDevice::aPutAbortSlew(AsyncWebServerRequest *r) {
-    _ctrl.abortSlew();
-    _alpacaServer->respond(r, nullptr);
+    DomeCommandResult res = _ctrl.abortSlew();
+    const char* msg = commandErrorText(res);
+    if (msg) _alpacaServer->respond(r, nullptr, InvalidOperationException, msg);
+    else     _alpacaServer->respond(r, nullptr);
 }
 
 void DomeDevice::aPutSlewToAzimuth(AsyncWebServerRequest *r) {
@@ -126,6 +132,10 @@ void DomeDevice::aPutAction(AsyncWebServerRequest *r) {
     _alpacaServer->getParam(r, "Parameters", paramsBuf, sizeof(paramsBuf));
 
     if (strcasecmp(actionBuf, "SetSafetyOverride") == 0) {
+        if (!apiAuthorized(r)) {
+            _alpacaServer->respond(r, nullptr, InvalidOperationException, "not authorized (API key required)");
+            return;
+        }
         bool v = (strcasecmp(paramsBuf, "true") == 0);
         _ctrl.setSafetyOverride(v);
         _alpacaServer->respond(r, v ? "true" : "false");

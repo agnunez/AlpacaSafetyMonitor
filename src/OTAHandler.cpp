@@ -1,4 +1,5 @@
 #include "OTAHandler.h"
+#include "ApiAuth.h"
 #include <Ticker.h>
 
 // ESP32 firmware magic byte
@@ -26,6 +27,7 @@ void OTAHandler::registerEndpoints(AsyncWebServer* server)
     server->on("/api/ota/upload", HTTP_POST,
         // Request handler (called when upload completes)
         [](AsyncWebServerRequest* request) {
+            if (!apiRequireAuth(request)) return;
             if (Update.hasError()) {
                 char errMsg[128];
                 snprintf(errMsg, sizeof(errMsg),
@@ -42,6 +44,10 @@ void OTAHandler::registerEndpoints(AsyncWebServer* server)
         // Upload handler (called for each chunk)
         [](AsyncWebServerRequest* request, const String& filename, size_t index,
            uint8_t* data, size_t len, bool final) {
+
+            // Unauthorized uploads are dropped before Update.begin() is ever reached;
+            // the request handler above answers with 401.
+            if (!apiAuthorized(request)) return;
 
             if (index == 0) {
                 // First chunk: validate magic byte

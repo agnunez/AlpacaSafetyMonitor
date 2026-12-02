@@ -81,8 +81,7 @@ void SafetyMonitorDevice::aReadJson(JsonObject& root)
         cfg.trend_threshold  = obj_config[F("Trend_Threshold")]| cfg.trend_threshold;
     }
 
-    // Restore persisted roof state if present
-    _issafe = root[F("State")][F("Safety_Monitor_Status")] | _issafe;
+    // NOTE: IsSafe is read-only and is never restored from JSON.
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +129,6 @@ void SafetyMonitorDevice::aWriteJson(JsonObject& root)
     obj_state[F("#Pressure")]             = _engine._sensors.pressure();
     obj_state[F("#Time_to_Open")]         = _engine.timeToOpen();
     obj_state[F("#Time_to_Close")]        = _engine.timeToClose();
-    obj_state[F("Safety_Monitor_Status")] = _issafe;
+    obj_state[F("#Safety_Monitor_Status")] = _issafe;
     obj_state[F("#Safety_State")]         = SafetyEngine::stateToString(_engine.state());
 }

@@ -19,24 +19,47 @@ struct HardwareConfig {
     int8_t  wifi_led_pin;
     uint32_t measure_interval_ms;
     char    hostname[33];
+    char    api_key[33];            // interim API key; empty = no auth
 };
 
 struct DomeConfig {
-    // GPIO pins
-    int8_t  motor_open_pin;
-    int8_t  motor_close_pin;
-    int8_t  motor_power_pin;        // -1 to disable
+    // Driver back-end (change applied after reboot)
+    uint8_t driver_type;            // DriverType: 0 None, 1 HBridge, 2 GateLevel
+    // Endstops
     int8_t  endstop_open_pin;
     int8_t  endstop_close_pin;
     bool    endstop_active_low;     // true = NC switch to GND
-    // Timeouts (ms)
+    // H-bridge (BTS7960)
+    int8_t  hb_rpwm_pin;
+    int8_t  hb_lpwm_pin;
+    int8_t  hb_en_pin;
+    int8_t  hb_is_r_pin;
+    int8_t  hb_is_l_pin;
+    uint32_t hb_pwm_freq;
+    uint32_t hb_ramp_ms;
+    uint8_t hb_max_duty_pct;
+    uint16_t hb_overcurrent_raw;    // 0 = disabled
+    uint32_t hb_blanking_ms;
+    // Gate-level kit
+    int8_t  gate_pin;
+    bool    gate_active_low;
+    // Local buttons / beacon
+    int8_t  button_open_pin;
+    int8_t  button_close_pin;
+    int8_t  button_stop_pin;
+    int8_t  beacon_pin;
+    bool    beacon_active_high;
+    // Timing (ms)
     uint32_t move_timeout_ms;
     uint32_t reversal_ms;
     uint32_t debounce_ms;
     uint32_t retry_pause_ms;
+    uint32_t prewarn_ms;
+    uint32_t min_travel_ms;
+    uint32_t endstop_release_ms;
+    uint32_t override_expiry_s;
     // Persistent state
-    bool    safety_override;
-    uint8_t last_state;             // ShutterStatus enum value (boot recovery hint)
+    uint8_t last_state;             // ShutterStatus enum value (boot hint, logging only)
     char    unique_id[33];          // 32-hex char UUID, generated on first boot
 };
 
@@ -45,6 +68,7 @@ struct SafetyThreshold {
     float disarm_value;     // transition to unsafe
     float weight;           // 0.0 to 1.0
     bool  enabled;
+    bool  veto;             // when true, this metric being unsafe forces UNSAFE
 };
 
 struct SafetyConfig {
@@ -84,7 +108,6 @@ public:
     bool loadDomeFromNVS();
     bool saveDomeToNVS();
     bool saveDomeStateToNVS(uint8_t state);
-    bool saveDomeOverrideToNVS(bool override);
 
     // Backup/restore
     String exportAllAsJson();

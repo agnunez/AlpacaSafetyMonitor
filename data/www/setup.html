@@ -18,6 +18,12 @@
     <div class="card mb-3 mt-3">
         <div class="card-header">
             <h4 class="mb-2">Alpaca ESP32 Observatory Setup</h4>
+            <div class="form-inline mb-2">
+                <label class="small mr-2" for="api-key-local">API key (this browser)</label>
+                <input type="password" class="form-control form-control-sm mr-2" id="api-key-local" autocomplete="off" placeholder="only needed if a key is set on the device">
+                <button class="btn btn-secondary btn-sm" onclick="AlpacaApp.setLocalApiKey()">Use</button>
+                <span class="small ml-2" id="api-key-msg"></span>
+            </div>
             <ul class="nav nav-tabs card-header-tabs" id="main-tabs">
                 <li class="nav-item"><a class="nav-link active" data-toggle="tab" href="#tab-status">Status</a></li>
                 <li class="nav-item"><a class="nav-link" data-toggle="tab" href="#tab-wifi">WiFi</a></li>
@@ -107,6 +113,17 @@
                             <label class="col-sm-4 col-form-label">Measure Interval (ms)</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="hw-interval" min="3000"></div>
                         </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">API key <span class="small text-muted">(<span id="hw-apikey-state">?</span>)</span></label>
+                            <div class="col-sm-8">
+                                <input type="password" class="form-control form-control-sm" id="hw-apikey" maxlength="32" autocomplete="new-password" placeholder="leave empty to keep current">
+                                <div class="custom-control custom-checkbox mt-1">
+                                    <input type="checkbox" class="custom-control-input" id="hw-apikey-clear">
+                                    <label class="custom-control-label" for="hw-apikey-clear">Clear API key (disable protection)</label>
+                                </div>
+                                <small class="text-muted">Max 32 characters. Protects all configuration changes, OTA and settings export/import.</small>
+                            </div>
+                        </div>
                     </div>
                     <button class="btn btn-primary btn-sm" onclick="AlpacaApp.loadHardware()">Refresh</button>
                     <button class="btn btn-success btn-sm" onclick="AlpacaApp.saveHardware()">Save</button>
@@ -124,12 +141,14 @@
                 <!-- DOME TAB -->
                 <div class="tab-pane fade" id="tab-dome">
                     <h5>Dome (Roll-Off Roof) Configuration</h5>
-                    <p class="text-muted small">Pin changes require a reboot to take effect. Timeouts are hot-reloadable.</p>
+                    <p class="text-muted small">Driver type and pin changes require a reboot to take effect. Timing values are hot-reloadable.</p>
 
                     <h6>Live Status</h6>
                     <div id="dome-status" class="mb-3 p-2" style="background:#1f2a3a;border-radius:4px;">
                         <div>Shutter: <strong><span id="dome-state">--</span></strong></div>
                         <div>Endstop Open: <strong><span id="dome-eo">--</span></strong> &nbsp; Endstop Closed: <strong><span id="dome-ec">--</span></strong></div>
+                        <div>Reason: <span id="dome-reason">--</span></div>
+                        <div>Driver: <span id="dome-drvname">--</span> &nbsp; Fault: <span id="dome-fault">--</span></div>
                     </div>
                     <div class="mb-3">
                         <button class="btn btn-success btn-sm" onclick="AlpacaApp.domeOpen()">Open</button>
@@ -138,20 +157,83 @@
                     </div>
 
                     <hr>
-                    <h6>GPIO Pins</h6>
                     <div id="dome-form">
+                        <h6>Driver</h6>
                         <div class="form-group row">
-                            <label class="col-sm-4 col-form-label">Motor Open Pin</label>
-                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-mo"></div>
+                            <label class="col-sm-4 col-form-label">Driver type</label>
+                            <div class="col-sm-8">
+                                <select class="form-control form-control-sm" id="dome-driver">
+                                    <option value="0">None (unconfigured)</option>
+                                    <option value="1">H-bridge (BTS7960 / IBT-2, DC motor)</option>
+                                    <option value="2">Gate kit (one level input)</option>
+                                </select>
+                                <div class="custom-control custom-checkbox mt-1">
+                                    <input type="checkbox" class="custom-control-input" id="dome-confirm-driver">
+                                    <label class="custom-control-label" for="dome-confirm-driver">I confirm changing the driver type (roof must be idle; applies after reboot)</label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="dome-sec-hb">
+                            <h6 class="mt-3">H-bridge (BTS7960)</h6>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">RPWM pin (open)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-rpwm"></div>
                         </div>
                         <div class="form-group row">
-                            <label class="col-sm-4 col-form-label">Motor Close Pin</label>
-                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-mc"></div>
+                            <label class="col-sm-4 col-form-label">LPWM pin (close)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-lpwm"></div>
                         </div>
                         <div class="form-group row">
-                            <label class="col-sm-4 col-form-label">Motor Power Pin (-1 = none)</label>
-                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-mp"></div>
+                            <label class="col-sm-4 col-form-label">EN pin (R_EN + L_EN)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-en"></div>
                         </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">R_IS pin (ADC1, -1 = off)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-isr"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">L_IS pin (ADC1, -1 = off)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-isl"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">PWM frequency (Hz)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-freq"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Ramp time (ms)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-ramp"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Max duty (%)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-duty" min="10" max="100"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Overcurrent (ADC raw, 0 = off)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-oc"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Current blanking (ms)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-hb-blank"></div>
+                        </div>
+                        </div>
+
+                        <div id="dome-sec-gate">
+                            <h6 class="mt-3">Gate kit</h6>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Gate output pin</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-gate-pin"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Output polarity</label>
+                            <div class="col-sm-8"><div class="custom-control custom-switch mt-1">
+                                <input type="checkbox" class="custom-control-input" id="dome-gate-alow">
+                                <label class="custom-control-label" for="dome-gate-alow">Active LOW (ON = pin LOW)</label>
+                            </div></div>
+                        </div>
+                        </div>
+
+                        <h6 class="mt-3">Endstops</h6>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Endstop Open Pin</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-eo-pin"></div>
@@ -168,7 +250,34 @@
                             </div></div>
                         </div>
 
-                        <h6 class="mt-3">Timeouts (ms)</h6>
+                        <h6 class="mt-3">Local buttons (-1 = disabled)</h6>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Open button pin</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-btn-open"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Close button pin</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-btn-close"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">STOP button pin (wired NC)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-btn-stop"></div>
+                        </div>
+
+                        <h6 class="mt-3">Beacon / buzzer (-1 = disabled)</h6>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Beacon pin</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-beacon-pin"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Beacon polarity</label>
+                            <div class="col-sm-8"><div class="custom-control custom-switch mt-1">
+                                <input type="checkbox" class="custom-control-input" id="dome-beacon-high">
+                                <label class="custom-control-label" for="dome-beacon-high">Active HIGH</label>
+                            </div></div>
+                        </div>
+
+                        <h6 class="mt-3">Timing (ms)</h6>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Move Timeout</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-tmove"></div>
@@ -178,12 +287,28 @@
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-trev"></div>
                         </div>
                         <div class="form-group row">
-                            <label class="col-sm-4 col-form-label">Endstop Debounce</label>
+                            <label class="col-sm-4 col-form-label">Input Debounce</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-tdeb"></div>
                         </div>
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Retry Pause</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-tretry"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Pre-move warning</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-prewarn"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Min travel time (plausibility)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-mintravel"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Start endstop release time (plausibility)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-estrel"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Safety override expiry (s)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-ovr-exp"></div>
                         </div>
 
                         <h6 class="mt-3">Safety</h6>
@@ -191,7 +316,7 @@
                             <label class="col-sm-4 col-form-label">Safety Override</label>
                             <div class="col-sm-8"><div class="custom-control custom-switch mt-1">
                                 <input type="checkbox" class="custom-control-input" id="dome-override">
-                                <label class="custom-control-label" for="dome-override">Allow open while UNSAFE</label>
+                                <label class="custom-control-label" for="dome-override">Allow open while UNSAFE (RAM only, expires automatically)</label>
                             </div></div>
                         </div>
                     </div>

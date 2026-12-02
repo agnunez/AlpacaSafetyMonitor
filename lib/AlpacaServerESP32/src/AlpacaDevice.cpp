@@ -31,6 +31,7 @@ void AlpacaDevice::_setSetupPage()
     snprintf(url, sizeof(url), ALPACA_DEVICE_COMMAND, _device_type, _device_number, "jsondata");
     this->createCallBack(LHF(_getJsondata), HTTP_GET, "jsondata", false);
     AsyncCallbackJsonWebHandler* jsonhandler = new AsyncCallbackJsonWebHandler(url, [this](AsyncWebServerRequest *request, JsonVariant& json) {
+       if (!_alpacaServer->authorize(request)) return;
        JsonObject jsonObj = json.as<JsonObject>();
        this->aReadJson(jsonObj);
        request->send(200, F("application/json"), F("{\"received\":\"true\"}"));

@@ -1,4 +1,18 @@
 #include "DomeController.h"
+#include "HBridgeDriver.h"
+#include "GateLevelDriver.h"
+#include "NullRoofDriver.h"
+
+static const char* statusName(ShutterStatus s)
+{
+    switch (s) {
+        case ShutterStatus::Open:    return "Open";
+        case ShutterStatus::Closed:  return "Closed";
+        case ShutterStatus::Opening: return "Opening";
+        case ShutterStatus::Closing: return "Closing";
+        default:                     return "Error";
+    }
+}
 
 DomeController::DomeController(SettingsManager& settings, SafetyEngine& safety)
     : _settings(settings)
@@ -6,309 +20,129 @@ DomeController::DomeController(SettingsManager& settings, SafetyEngine& safety)
 {
 }
 
+RoofParams DomeController::_buildParams() const
+{
+    const DomeConfig& c = _settings.dome();
+    RoofParams p;
+    p.driver_type          = _runningType;
+    p.move_timeout_ms      = c.move_timeout_ms;
+    p.reversal_ms          = c.reversal_ms;
+    p.debounce_ms          = c.debounce_ms;
+    p.retry_pause_ms       = c.retry_pause_ms;
+    p.prewarn_ms           = c.prewarn_ms;
+    p.min_travel_ms        = c.min_travel_ms;
+    p.endstop_release_ms   = c.endstop_release_ms;
+    p.override_expiry_ms   = c.override_expiry_s * 1000UL;
+    p.button_open_enabled  = c.button_open_pin  >= 0;
+    p.button_close_enabled = c.button_close_pin >= 0;
+    p.button_stop_enabled  = c.button_stop_pin  >= 0;
+    return p;
+}
+
 bool DomeController::begin()
 {
     // Load cached settings & generate UID if needed (also creates NVS namespace)
     _settings.loadDomeFromNVS();
-    reloadTimeoutsFromSettings();
-
     const DomeConfig& cfg = _settings.dome();
-    _pinMotorOpen     = cfg.motor_open_pin;
-    _pinMotorClose    = cfg.motor_close_pin;
-    _pinMotorPower    = cfg.motor_power_pin;
-    _pinEndstopOpen   = cfg.endstop_open_pin;
-    _pinEndstopClose  = cfg.endstop_close_pin;
-    _endstopActiveLow = cfg.endstop_active_low;
 
-    // Validate hardware configuration
-    _hardwareReady = (_pinMotorOpen >= 0 && _pinMotorClose >= 0 &&
-                      _pinEndstopOpen >= 0 && _pinEndstopClose >= 0 &&
-                      _pinMotorOpen != _pinMotorClose);
+    _runningType = (cfg.driver_type == 1) ? DriverType::HBridge
+                 : (cfg.driver_type == 2) ? DriverType::GateLevel
+                                          : DriverType::None;
 
-    if (!_hardwareReady) {
-        Serial.println(F("# DomeController: hardware NOT configured -- pins missing/duplicated"));
-        _status = ShutterStatus::Error;
-        return false;
+    // 1) driver first: outputs go to their safe level before anything else
+    if (_runningType == DriverType::HBridge) {
+        HBridgeConfig hb;
+        hb.rpwm_pin = cfg.hb_rpwm_pin;
+        hb.lpwm_pin = cfg.hb_lpwm_pin;
+        hb.en_pin = cfg.hb_en_pin;
+        hb.is_r_pin = cfg.hb_is_r_pin;
+        hb.is_l_pin = cfg.hb_is_l_pin;
+        hb.pwm_freq = cfg.hb_pwm_freq;
+        hb.ramp_ms = cfg.hb_ramp_ms;
+        hb.max_duty_pct = cfg.hb_max_duty_pct;
+        hb.overcurrent_raw = cfg.hb_overcurrent_raw;
+        hb.blanking_ms = cfg.hb_blanking_ms;
+        _driver.reset(new HBridgeDriver(hb));
+    } else if (_runningType == DriverType::GateLevel) {
+        _driver.reset(new GateLevelDriver(cfg.gate_pin, cfg.gate_active_low));
+    } else {
+        _driver.reset(new NullRoofDriver());
     }
+    if (_runningType != DriverType::None) _driver->begin();
 
-    // Configure motor outputs LOW first to avoid spurious assertion
-    pinMode(_pinMotorOpen, OUTPUT);
-    digitalWrite(_pinMotorOpen, LOW);
-    pinMode(_pinMotorClose, OUTPUT);
-    digitalWrite(_pinMotorClose, LOW);
-    if (_pinMotorPower >= 0) {
-        pinMode(_pinMotorPower, OUTPUT);
-        digitalWrite(_pinMotorPower, LOW);
+    // 2) IO (pins untouched when the roof is unconfigured)
+    RoofIOConfig io;
+    io.endstop_open_pin   = cfg.endstop_open_pin;
+    io.endstop_close_pin  = cfg.endstop_close_pin;
+    io.endstop_active_low = cfg.endstop_active_low;
+    io.button_open_pin    = cfg.button_open_pin;
+    io.button_close_pin   = cfg.button_close_pin;
+    io.button_stop_pin    = cfg.button_stop_pin;
+    io.beacon_pin         = cfg.beacon_pin;
+    io.beacon_active_high = cfg.beacon_active_high;
+    if (_runningType == DriverType::None) {
+        io = RoofIOConfig();   // all -1
     }
-    pinMode(_pinEndstopOpen, INPUT_PULLUP);
-    pinMode(_pinEndstopClose, INPUT_PULLUP);
+    _io.reset(new ArduinoRoofIO(io));
+    if (_runningType != DriverType::None) _io->begin();
 
-    // Initial endstop reading (no debounce needed at boot -- direct sample)
-    _endstopOpenLast    = _readEndstopRaw(_pinEndstopOpen);
-    _endstopClosedLast  = _readEndstopRaw(_pinEndstopClose);
-    _endstopOpenStable  = _endstopOpenLast;
-    _endstopClosedStable= _endstopClosedLast;
+    // 3) state machine
+    _sm.reset(new RoofStateMachine(*_driver, *_io, _buildParams()));
+    _sm->setIsSafe([this]() { return _safety.isSafe(); });
+    _sm->setOnPersist([this](ShutterStatus s) {
+        if (_settings.dome().last_state != (uint8_t)s) _settings.saveDomeStateToNVS((uint8_t)s);
+    });
+    _sm->setOnChange([this](ShutterStatus s, const char* reason) {
+        Serial.printf("# DomeController: state -> %d (%s) [%s]\n", (int)s, statusName(s), reason ? reason : "");
+        if (_onChange) _onChange(s, reason);
+    });
+    _sm->setBootHint(cfg.last_state);
+    _sm->begin(millis());
 
-    _determineBootState();
-
-    Serial.printf("# DomeController: boot state = %d (%s), uid=%s\n",
-                  (int)_status,
-                  _status == ShutterStatus::Open    ? "Open"    :
-                  _status == ShutterStatus::Closed  ? "Closed"  :
-                  _status == ShutterStatus::Opening ? "Opening" :
-                  _status == ShutterStatus::Closing ? "Closing" : "Error",
-                  _settings.dome().unique_id);
-
-    return true;
+    Serial.printf("# DomeController: driver=%s, boot state = %d (%s) [%s], previous hint=%d, uid=%s\n",
+                  _driver->name(), (int)_sm->status(), statusName(_sm->status()),
+                  _sm->lastReason(), (int)cfg.last_state, cfg.unique_id);
+    return _runningType != DriverType::None;
 }
 
 void DomeController::reloadTimeoutsFromSettings()
 {
-    const DomeConfig& cfg = _settings.dome();
-    _moveTimeoutMs = cfg.move_timeout_ms;
-    _reversalMs    = cfg.reversal_ms;
-    _debounceMs    = cfg.debounce_ms;
-    _retryPauseMs  = cfg.retry_pause_ms;
-}
-
-void DomeController::_determineBootState()
-{
-    bool eo = _endstopOpenStable;
-    bool ec = _endstopClosedStable;
-
-    if (eo && ec) {
-        _status = ShutterStatus::Error;  // ambiguous: both endstops triggered
-        return;
-    }
-    if (eo) { _status = ShutterStatus::Open;   return; }
-    if (ec) { _status = ShutterStatus::Closed; return; }
-
-    // Neither endstop triggered -- consult NVS hint, but DO NOT auto-resume motion
-    uint8_t hint = _settings.dome().last_state;
-    if (hint == (uint8_t)ShutterStatus::Opening || hint == (uint8_t)ShutterStatus::Closing) {
-        // Report informationally; motor stays OFF
-        _status = (ShutterStatus)hint;
-    } else {
-        _status = ShutterStatus::Error;
-    }
-}
-
-bool DomeController::_readEndstopRaw(int8_t pin) const
-{
-    if (pin < 0) return false;
-    int v = digitalRead(pin);
-    return _endstopActiveLow ? (v == LOW) : (v == HIGH);
-}
-
-void DomeController::_updateEndstops(uint32_t now_ms)
-{
-    bool rawOpen   = _readEndstopRaw(_pinEndstopOpen);
-    bool rawClosed = _readEndstopRaw(_pinEndstopClose);
-
-    if (rawOpen != _endstopOpenLast) {
-        _endstopOpenLast    = rawOpen;
-        _endstopOpenEdgeMs  = now_ms;
-    } else if (rawOpen != _endstopOpenStable &&
-               (now_ms - _endstopOpenEdgeMs) >= _debounceMs) {
-        _endstopOpenStable = rawOpen;
-    }
-
-    if (rawClosed != _endstopClosedLast) {
-        _endstopClosedLast    = rawClosed;
-        _endstopClosedEdgeMs  = now_ms;
-    } else if (rawClosed != _endstopClosedStable &&
-               (now_ms - _endstopClosedEdgeMs) >= _debounceMs) {
-        _endstopClosedStable = rawClosed;
-    }
-}
-
-void DomeController::_setMotor(Direction dir)
-{
-    if (!_hardwareReady) return;
-
-    // SAFETY: always drop both pins LOW first to prevent shoot-through
-    digitalWrite(_pinMotorOpen,  LOW);
-    digitalWrite(_pinMotorClose, LOW);
-    delayMicroseconds(50);
-
-    if (dir == Direction::Open) {
-        if (_pinMotorPower >= 0) digitalWrite(_pinMotorPower, HIGH);
-        digitalWrite(_pinMotorOpen, HIGH);
-    } else if (dir == Direction::Close) {
-        if (_pinMotorPower >= 0) digitalWrite(_pinMotorPower, HIGH);
-        digitalWrite(_pinMotorClose, HIGH);
-    } else {
-        if (_pinMotorPower >= 0) digitalWrite(_pinMotorPower, LOW);
-    }
-    _motorDir = dir;
-}
-
-void DomeController::_setStatus(ShutterStatus s, const char* reason)
-{
-    if (s == _status) return;
-    _status = s;
-
-    // Persist Opening/Closing as boot recovery hints; terminal states are re-derivable
-    if (s == ShutterStatus::Opening || s == ShutterStatus::Closing) {
-        _settings.saveDomeStateToNVS((uint8_t)s);
-    }
-
-    Serial.printf("# DomeController: state -> %d (%s) [%s]\n",
-                  (int)s,
-                  s == ShutterStatus::Open    ? "Open"    :
-                  s == ShutterStatus::Closed  ? "Closed"  :
-                  s == ShutterStatus::Opening ? "Opening" :
-                  s == ShutterStatus::Closing ? "Closing" : "Error",
-                  reason ? reason : "");
-
-    if (_onChange) _onChange(s, reason ? reason : "");
-}
-
-void DomeController::_enterError(const char* reason)
-{
-    _setMotor(Direction::None);
-    _target = Direction::None;
-    _retryAttempt = 0;
-    _setStatus(ShutterStatus::Error, reason);
-}
-
-bool DomeController::_safetyAllowsOpen() const
-{
-    if (_settings.dome().safety_override) return true;
-    return _safety.isSafe();
-}
-
-DomeCommandResult DomeController::openShutter()
-{
-    if (!_hardwareReady) return DomeCommandResult::HardwareNotConfigured;
-    if (!_safetyAllowsOpen()) return DomeCommandResult::BlockedBySafety;
-
-    if (_status == ShutterStatus::Open) return DomeCommandResult::NoOp;
-    if (_target == Direction::Open && _status == ShutterStatus::Opening) {
-        return DomeCommandResult::NoOp;
-    }
-    _pendingCommand = Direction::Open;
-    return DomeCommandResult::Accepted;
-}
-
-DomeCommandResult DomeController::closeShutter()
-{
-    if (!_hardwareReady) return DomeCommandResult::HardwareNotConfigured;
-
-    if (_status == ShutterStatus::Closed) return DomeCommandResult::NoOp;
-    if (_target == Direction::Close && _status == ShutterStatus::Closing) {
-        return DomeCommandResult::NoOp;
-    }
-    _pendingCommand = Direction::Close;
-    return DomeCommandResult::Accepted;
-}
-
-void DomeController::abortSlew()
-{
-    _abortPending = true;
-}
-
-void DomeController::setSafetyOverride(bool v)
-{
-    _settings.saveDomeOverrideToNVS(v);
+    if (_sm) _sm->setParams(_buildParams());
 }
 
 void DomeController::update(uint32_t now_ms)
 {
-    if (!_hardwareReady) return;
+    if (!_sm) return;
+    _driver->update(now_ms);
+    _sm->update(now_ms);
+}
 
-    _updateEndstops(now_ms);
+DomeCommandResult DomeController::openShutter()
+{
+    return _sm ? _sm->open(millis()) : DomeCommandResult::HardwareNotConfigured;
+}
 
-    // 1) Handle abort first
-    if (_abortPending) {
-        _abortPending = false;
-        _setMotor(Direction::None);
-        _target = Direction::None;
-        _retryAttempt = 0;
-        _reversalUntilMs = 0;
-        _retryUntilMs = 0;
-        _setStatus(ShutterStatus::Error, "abort_slew");
-        _pendingCommand = Direction::None;
-        return;
-    }
+DomeCommandResult DomeController::closeShutter()
+{
+    return _sm ? _sm->close(millis()) : DomeCommandResult::HardwareNotConfigured;
+}
 
-    // 2) Handle pending command -- start motion or reverse
-    if (_pendingCommand != Direction::None) {
-        Direction cmd = _pendingCommand;
-        _pendingCommand = Direction::None;
+DomeCommandResult DomeController::abortSlew()
+{
+    return _sm ? _sm->abort() : DomeCommandResult::HardwareNotConfigured;
+}
 
-        if (_motorDir != Direction::None && _motorDir != cmd) {
-            // Reversal: drop motor, schedule dead-time, set target+status now
-            _setMotor(Direction::None);
-            _reversalUntilMs = now_ms + _reversalMs;
-            _target = cmd;
-            _retryAttempt = 0;
-            _setStatus(cmd == Direction::Open ? ShutterStatus::Opening : ShutterStatus::Closing,
-                       "reverse");
-            _motionStartMs = now_ms;  // motion timer resets when motor actually asserts
-        } else {
-            // Same or no current direction
-            _target = cmd;
-            _retryAttempt = 0;
-            _setStatus(cmd == Direction::Open ? ShutterStatus::Opening : ShutterStatus::Closing,
-                       "command");
-            // If reversal pending, motor will be asserted later; otherwise assert now
-            if (now_ms >= _reversalUntilMs) {
-                _setMotor(cmd);
-                _motionStartMs = now_ms;
-            } else {
-                _motionStartMs = _reversalUntilMs;
-            }
-        }
-    }
+DomeCommandResult DomeController::clearError()
+{
+    return _sm ? _sm->clearError() : DomeCommandResult::HardwareNotConfigured;
+}
 
-    // 3) Reversal dead-time expiry: if waiting, assert motor when expired
-    if (_reversalUntilMs != 0 && now_ms >= _reversalUntilMs && _target != Direction::None
-        && _motorDir == Direction::None
-        && (_status == ShutterStatus::Opening || _status == ShutterStatus::Closing)) {
-        _setMotor(_target);
-        _motionStartMs = now_ms;
-        _reversalUntilMs = 0;
-    }
+bool DomeController::safetyOverride() const
+{
+    return _sm && _sm->overrideActive(millis());
+}
 
-    // 4) Retry pause expiry
-    if (_retryUntilMs != 0 && now_ms >= _retryUntilMs && _target != Direction::None) {
-        _setMotor(_target);
-        _motionStartMs = now_ms;
-        _retryUntilMs = 0;
-    }
-
-    // 5) Check endstops to terminate motion
-    if (_motorDir == Direction::Open && _endstopOpenStable) {
-        _setMotor(Direction::None);
-        _target = Direction::None;
-        _retryAttempt = 0;
-        _setStatus(ShutterStatus::Open, "endstop");
-    } else if (_motorDir == Direction::Close && _endstopClosedStable) {
-        _setMotor(Direction::None);
-        _target = Direction::None;
-        _retryAttempt = 0;
-        _setStatus(ShutterStatus::Closed, "endstop");
-    }
-
-    // 6) Move timeout / retry handling
-    if (_motorDir != Direction::None &&
-        (now_ms - _motionStartMs) >= _moveTimeoutMs) {
-        _setMotor(Direction::None);
-        if (_retryAttempt == 0) {
-            _retryAttempt = 1;
-            _retryUntilMs = now_ms + _retryPauseMs;
-            Serial.println(F("# DomeController: timeout -- retry attempt 1"));
-            // _target preserved, _status remains Opening/Closing
-        } else {
-            _enterError("move_timeout");
-        }
-    }
-
-    // 7) Sanity: both endstops triggered = error
-    if (_endstopOpenStable && _endstopClosedStable) {
-        if (_status != ShutterStatus::Error) {
-            _enterError("both_endstops");
-        }
-    }
+void DomeController::setSafetyOverride(bool v)
+{
+    if (_sm) _sm->setOverride(v, millis());
 }

@@ -6,6 +6,7 @@
 #include <ESPAsyncWebServer.h>
 #include <AsyncJson.h>
 #include <ArduinoJson.h>
+#include <functional>
 
 #include "AlpacaHelpers.h"
 
@@ -38,6 +39,7 @@ class AlpacaServer
         void _writeJson(JsonObject &root);
         void _getJsondata(AsyncWebServerRequest *request);
         void _getLinks(AsyncWebServerRequest *request);
+        std::function<bool(AsyncWebServerRequest*)> _authHook;
 
     public:
         bool            debug = true;
@@ -58,5 +60,10 @@ class AlpacaServer
         bool saveSettings();
         void onAlpacaDiscovery(AsyncUDPPacket& udpPacket);
         AsyncWebServer* getServerTCP() { return _serverTCP; }
+        // Optional auth hook for mutating setup endpoints (jsondata POST, save_settings).
+        // The hook must return true when the request is authorized; on false it is expected
+        // to have NOT sent a response -- authorize() sends the 401 itself.
+        void setAuthHook(std::function<bool(AsyncWebServerRequest*)> hook) { _authHook = hook; }
+        bool authorize(AsyncWebServerRequest *request);
         const char* getUID() { return _uid; }
 };

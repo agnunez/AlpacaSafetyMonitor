@@ -85,6 +85,18 @@ void SafetyEngine::update(unsigned long deltaMs)
             }
             break;
     }
+
+    // Publish lock-free snapshot (Unknown until at least one sensor produced valid data)
+    {
+        bool haveData = (_snapVerdict.load(std::memory_order_acquire) != (uint8_t)SafetyVerdict::Unknown) ||
+                        !_isFailed(_sensors.bme280()) || !_isFailed(_sensors.mlx90614());
+        if (haveData) {
+            _snapVerdict.store((uint8_t)(_state == SafetyState::SAFE ? SafetyVerdict::Safe
+                                                                     : SafetyVerdict::Unsafe),
+                               std::memory_order_release);
+        }
+        _snapUpdatedMs.store((uint32_t)millis(), std::memory_order_release);
+    }
 }
 
 // ---------------------------------------------------------------------------
