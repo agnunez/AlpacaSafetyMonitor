@@ -1,15 +1,21 @@
+# Build output
 .pio
+*.bin
+*.elf
+*.zip
+
+# Editor / tooling (machine-specific)
 .vscode/.browse.c_cpp.db*
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+.claude/settings.local.json
+
+# Generated docs
 docs/api
+
+# Runtime files generated on the device / exported from the web UI
 data/www/jsondata.device
 data/www/jsondata.server
 data/www/links.json
-.gitignore
-data/www/js/jquery-ui.min.js
-data/www/js/jquery.min.js
-data/www/js/bootstrap.min.js
-data/www/css/jquery-ui.min.css
-data/www/css/bootstrap.min.css
+alpaca_settings*.json
