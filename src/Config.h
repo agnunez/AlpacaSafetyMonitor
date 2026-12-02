@@ -64,6 +64,12 @@
 #define DEFAULT_DOME_ENDSTOP_RELEASE_MS 5000
 #define DEFAULT_DOME_OVERRIDE_EXPIRY_S  1800
 
+// Roof supervisor (automatic close on unsafe / stale / unknown safety)
+#define DEFAULT_DOME_STALE_SAFETY_MS    30000   // verdict older than this counts as UNSAFE
+#define DEFAULT_DOME_BOOT_GRACE_MS      90000   // no automatic action while verdict still unknown
+#define DEFAULT_DOME_SUP_BACKOFF_MS     60000   // wait between automatic close retries
+#define DEFAULT_DOME_SUP_MAX_ATTEMPTS   3
+
 // Measurement
 #define DEFAULT_MEASURE_INTERVAL_MS 5000  // minimum 3000
 

@@ -137,7 +137,10 @@ void DomeDevice::aPutAction(AsyncWebServerRequest *r) {
             return;
         }
         bool v = (strcasecmp(paramsBuf, "true") == 0);
-        _ctrl.setSafetyOverride(v);
+        if (!_ctrl.setSafetyOverride(v)) {
+            _alpacaServer->respond(r, nullptr, InvalidOperationException, "Roof busy");
+            return;
+        }
         _alpacaServer->respond(r, v ? "true" : "false");
     } else if (strcasecmp(actionBuf, "GetSafetyOverride") == 0) {
         _alpacaServer->respond(r, _ctrl.safetyOverride() ? "true" : "false");
@@ -219,7 +222,7 @@ void DomeDevice::aReadJson(JsonObject& root) {
     if (JsonObject obj_config = root[F("Configuration")]) {
         if (obj_config.containsKey(F("Safety_Override"))) {
             bool v = obj_config[F("Safety_Override")] | _ctrl.safetyOverride();
-            _ctrl.setSafetyOverride(v);
+            if (v != _ctrl.safetyOverride()) _ctrl.setSafetyOverride(v);
         }
     }
 }
@@ -231,9 +234,11 @@ void DomeDevice::aWriteJson(JsonObject& root) {
     obj_config[F("Safety_Override")] = _ctrl.safetyOverride();
 
     JsonObject obj_state = root.createNestedObject(F("State"));
-    int s = (int)_ctrl.shutterStatus();
+    RoofSnapshot snap = _ctrl.snapshot();
+    int s = (int)snap.status;
     const char* names[] = {"Open","Closed","Opening","Closing","Error"};
     obj_state[F("#Shutter_Status")]   = (s >= 0 && s <= 4) ? names[s] : "Unknown";
-    obj_state[F("#Endstop_Open")]     = _ctrl.endstopOpen();
-    obj_state[F("#Endstop_Closed")]   = _ctrl.endstopClosed();
+    obj_state[F("#Endstop_Open")]     = snap.endstopOpen;
+    obj_state[F("#Endstop_Closed")]   = snap.endstopClosed;
+    obj_state[F("#Alarm")]            = snap.alarm;
 }

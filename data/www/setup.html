@@ -149,6 +149,8 @@
                         <div>Endstop Open: <strong><span id="dome-eo">--</span></strong> &nbsp; Endstop Closed: <strong><span id="dome-ec">--</span></strong></div>
                         <div>Reason: <span id="dome-reason">--</span></div>
                         <div>Driver: <span id="dome-drvname">--</span> &nbsp; Fault: <span id="dome-fault">--</span></div>
+                        <div>Error cause: <span id="dome-cause">--</span> &nbsp; Effective safety: <span id="dome-effsafe">--</span> (age <span id="dome-safeage">--</span> ms)</div>
+                        <div id="dome-alarm-row" style="display:none;color:#ff6b6b;"><strong>ALARM:</strong> <span id="dome-alarm">--</span></div>
                     </div>
                     <div class="mb-3">
                         <button class="btn btn-success btn-sm" onclick="AlpacaApp.domeOpen()">Open</button>
@@ -309,6 +311,22 @@
                         <div class="form-group row">
                             <label class="col-sm-4 col-form-label">Safety override expiry (s)</label>
                             <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-ovr-exp"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Safety verdict stale after (ms)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-stale"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Boot grace, no auto action (ms)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-grace"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Supervisor retry backoff (ms)</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-supbo"></div>
+                        </div>
+                        <div class="form-group row">
+                            <label class="col-sm-4 col-form-label">Supervisor max close attempts</label>
+                            <div class="col-sm-8"><input type="number" class="form-control form-control-sm" id="dome-supmax"></div>
                         </div>
 
                         <h6 class="mt-3">Safety</h6>

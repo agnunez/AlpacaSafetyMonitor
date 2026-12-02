@@ -46,6 +46,7 @@ void RoofStateMachine::begin(uint32_t now)
     setBeacon(false);
 
     if (_p.driver_type == DriverType::None) {
+        _cause = ErrorCause::Unconfigured;
         setStatus(ShutterStatus::Error, "unconfigured");
         return;
     }
@@ -62,16 +63,17 @@ void RoofStateMachine::begin(uint32_t now)
 
 void RoofStateMachine::deriveFromEndstops(uint32_t)
 {
-    if (_eo.stable && _ec.stable)  setStatus(ShutterStatus::Error,  "both endstops active");
+    if (_eo.stable && _ec.stable)  { _cause = ErrorCause::BothEndstops; setStatus(ShutterStatus::Error, "both endstops active"); }
     else if (_eo.stable)           setStatus(ShutterStatus::Open,   "endstop");
     else if (_ec.stable)           setStatus(ShutterStatus::Closed, "endstop");
-    else                           setStatus(ShutterStatus::Error,  "position unknown");
+    else                           { _cause = ErrorCause::Unknown; setStatus(ShutterStatus::Error, "position unknown"); }
 }
 
 // ---------------------------------------------------------------------------
 void RoofStateMachine::setStatus(ShutterStatus s, const char* reason)
 {
     _reason = reason ? reason : "";
+    if (s != ShutterStatus::Error) _cause = ErrorCause::None;
     if (s == _status) return;
     _status = s;
     if (_onPersist &&
@@ -100,8 +102,9 @@ void RoofStateMachine::stopMotor(uint32_t now)
     }
 }
 
-void RoofStateMachine::enterError(const char* reason, uint32_t now)
+void RoofStateMachine::enterError(const char* reason, uint32_t now, ErrorCause cause)
 {
+    _cause = cause;
     _drv.emergencyStop();
     if (_motorOn) {
         _motorOn = false;
@@ -268,7 +271,7 @@ void RoofStateMachine::consumePending(uint32_t now)
     if (_pendingAbort) {
         _pendingAbort = false;
         _pendingCmd = DriveCmd::Stop;
-        if (isMoving()) enterError("aborted", now);
+        if (isMoving()) enterError("aborted", now, ErrorCause::Aborted);
         return;
     }
 
@@ -335,14 +338,14 @@ void RoofStateMachine::runPhase(uint32_t now)
 
         if (targetEnd) {
             if (_startSideActive && el < _p.min_travel_ms) {
-                enterError("endstop reached too fast", now);
+                enterError("endstop reached too fast", now, ErrorCause::Plausibility);
                 return;
             }
             finishMove(toOpen ? ShutterStatus::Open : ShutterStatus::Closed, "endstop", now);
             return;
         }
         if (_startSideActive && startSide && el >= _p.endstop_release_ms) {
-            enterError("start endstop not released", now);
+            enterError("start endstop not released", now, ErrorCause::Plausibility);
             return;
         }
         if (el >= _p.move_timeout_ms) {
@@ -353,7 +356,7 @@ void RoofStateMachine::runPhase(uint32_t now)
                 _phaseStartMs = now;
                 _reason = "move timeout, retrying";
             } else {
-                enterError("move timeout", now);
+                enterError("move timeout", now, ErrorCause::Timeout);
             }
         }
     }
@@ -384,7 +387,7 @@ void RoofStateMachine::update(uint32_t now)
         _pendingClear = false;
         if (!_stopLatched || _phase != Phase::Idle) {
             _stopLatched = true;
-            enterError("STOP pressed", now);
+            enterError("STOP pressed", now, ErrorCause::StopPressed);
         }
         setBeacon(false);
         return;
@@ -401,14 +404,14 @@ void RoofStateMachine::update(uint32_t now)
         _faultHandled = false;
     } else if (!_faultHandled) {
         _faultHandled = true;
-        enterError(faultReason(f), now);
+        enterError(faultReason(f), now, ErrorCause::DriverFault);
     }
 
     // 5) both endstops active: Error, refuse to drive
     if (_eo.stable && _ec.stable) {
         _pendingCmd = DriveCmd::Stop;
         if (_status != ShutterStatus::Error || _phase != Phase::Idle) {
-            enterError("both endstops active", now);
+            enterError("both endstops active", now, ErrorCause::BothEndstops);
         }
     }
 
@@ -421,11 +424,13 @@ void RoofStateMachine::update(uint32_t now)
     // 8) idle plausibility: opposite endstop asserted while at rest in a known state
     if (_phase == Phase::Idle) {
         if (_status == ShutterStatus::Closed && _eo.stable)
-            enterError("open endstop active while closed", now);
+            enterError("open endstop active while closed", now, ErrorCause::Plausibility);
         else if (_status == ShutterStatus::Open && _ec.stable)
-            enterError("closed endstop active while open", now);
+            enterError("closed endstop active while open", now, ErrorCause::Plausibility);
     }
 
-    // 9) beacon: on while a move is in progress, off when idle
-    setBeacon(isMoving());
+    // 9) beacon: on while a move is in progress; blinks (1 Hz) when idle with alarm; else off
+    bool beacon = isMoving();
+    if (!beacon && _alarmBeacon) beacon = ((now >> 9) & 1u) == 0;   // 512 ms half period (wrap safe)
+    setBeacon(beacon);
 }

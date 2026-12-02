@@ -6,6 +6,35 @@ SensorManager::SensorManager(SettingsManager& settings)
 }
 
 // ---------------------------------------------------------------------------
+// I2C bus recovery: a slave that lost a clock edge may hold SDA low forever.
+// Toggle SCL up to 9 times until SDA is released, then issue a STOP.
+// ---------------------------------------------------------------------------
+void SensorManager::_recoverBusIfStuck(int sda, int scl)
+{
+    pinMode(sda, INPUT_PULLUP);
+    pinMode(scl, INPUT_PULLUP);
+    delayMicroseconds(10);
+    if (digitalRead(sda) == HIGH) return;
+
+    Serial.println(F("# SensorManager: SDA stuck low, running I2C bus recovery"));
+    pinMode(scl, OUTPUT_OPEN_DRAIN);
+    digitalWrite(scl, HIGH);
+    for (int i = 0; i < 9 && digitalRead(sda) == LOW; i++) {
+        digitalWrite(scl, LOW);  delayMicroseconds(5);
+        digitalWrite(scl, HIGH); delayMicroseconds(5);
+    }
+    // STOP condition: SDA low -> high while SCL high
+    pinMode(sda, OUTPUT_OPEN_DRAIN);
+    digitalWrite(sda, LOW);  delayMicroseconds(5);
+    digitalWrite(scl, HIGH); delayMicroseconds(5);
+    digitalWrite(sda, HIGH); delayMicroseconds(5);
+    pinMode(sda, INPUT_PULLUP);
+    pinMode(scl, INPUT_PULLUP);
+    Serial.printf("# SensorManager: bus recovery %s\n",
+                  digitalRead(sda) == HIGH ? "OK" : "FAILED (SDA still low)");
+}
+
+// ---------------------------------------------------------------------------
 // Wire bus initialization using configurable SDA/SCL from SettingsManager
 // ---------------------------------------------------------------------------
 void SensorManager::_initWire()
@@ -13,32 +42,25 @@ void SensorManager::_initWire()
     const HardwareConfig& hw = _settings.hardware();
 
     Wire.end();
+    _recoverBusIfStuck(hw.i2c_sda, hw.i2c_scl);
     Wire.setPins(hw.i2c_sda, hw.i2c_scl);
     Wire.begin();
+    Wire.setTimeOut(I2C_TIMEOUT_MS);
     _wire = &Wire;
 
-    Serial.printf("# SensorManager: Wire started on SDA=%d SCL=%d\n",
-                  hw.i2c_sda, hw.i2c_scl);
+    Serial.printf("# SensorManager: Wire started on SDA=%d SCL=%d (timeout %u ms)\n",
+                  hw.i2c_sda, hw.i2c_scl, (unsigned)I2C_TIMEOUT_MS);
 }
 
-void SensorManager::_destroySensors()
+// Create instances once; afterwards only update addresses and re-begin them.
+bool SensorManager::_beginSensors()
 {
-    if (_bme) { delete _bme; _bme = nullptr; }
-    if (_mlx) { delete _mlx; _mlx = nullptr; }
-}
-
-// ---------------------------------------------------------------------------
-// begin() -- call once from setup()
-// ---------------------------------------------------------------------------
-bool SensorManager::begin()
-{
-    _initWire();
-
     const HardwareConfig& hw = _settings.hardware();
 
-    // Create sensor instances
-    _bme = new BME280Sensor(*_wire, hw.bme280_addr);
-    _mlx = new MLX90614Sensor(*_wire);
+    if (!_bme) _bme = new BME280Sensor(*_wire, hw.bme280_addr);
+    else       _bme->setAddress(hw.bme280_addr);
+    if (!_mlx) _mlx = new MLX90614Sensor(*_wire, hw.mlx90614_addr);
+    else       _mlx->setAddress(hw.mlx90614_addr);
 
     bool bmeOk = _bme->begin();
     bool mlxOk = _mlx->begin();
@@ -48,8 +70,16 @@ bool SensorManager::begin()
     } else {
         Serial.println(F("# SensorManager: one or more sensors FAILED to initialize"));
     }
-
     return bmeOk && mlxOk;
+}
+
+// ---------------------------------------------------------------------------
+// begin() -- call once from setup()
+// ---------------------------------------------------------------------------
+bool SensorManager::begin()
+{
+    _initWire();
+    return _beginSensors();
 }
 
 // ---------------------------------------------------------------------------
@@ -57,6 +87,16 @@ bool SensorManager::begin()
 // ---------------------------------------------------------------------------
 void SensorManager::update()
 {
+    bool anyFailed = (_bme && _bme->health() == SensorHealth::FAILED) ||
+                     (_mlx && _mlx->health() == SensorHealth::FAILED);
+    if (anyFailed) {
+        unsigned long now = millis();
+        if (now - _lastBusRecoveryMs >= BUS_RECOVERY_INTERVAL_MS) {
+            _lastBusRecoveryMs = now;
+            _initWire();   // end bus, recover if SDA stuck, restart with timeout
+        }
+    }
+
     if (_bme) {
         if (_bme->health() == SensorHealth::FAILED) {
             _bme->tryReconnect();
@@ -166,15 +206,11 @@ String SensorManager::healthJson() const
 }
 
 // ---------------------------------------------------------------------------
-// reconfigureI2C() -- tear down and re-init with new pin settings
+// reconfigureI2C() -- re-init bus + sensors from current settings (reuses instances)
 // ---------------------------------------------------------------------------
 void SensorManager::reconfigureI2C()
 {
     Serial.println(F("# SensorManager: reconfiguring I2C bus..."));
-
-    _destroySensors();
-    Wire.end();
-
-    // Re-init from current settings
-    begin();
+    _initWire();
+    _beginSensors();
 }

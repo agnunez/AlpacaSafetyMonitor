@@ -1,11 +1,5 @@
 #include "SafetyEngine.h"
 
-// Helper: check if a sensor pointer is null or in FAILED health state
-static inline bool _isFailed(ISensor* sensor)
-{
-    return (sensor == nullptr) || (sensor->health() == SensorHealth::FAILED);
-}
-
 SafetyEngine::SafetyEngine(SensorManager& sensors, SettingsManager& settings)
     : _sensors(sensors)
     , _settings(settings)
@@ -19,17 +13,17 @@ SafetyEngine::SafetyEngine(SensorManager& sensors, SettingsManager& settings)
 // ---------------------------------------------------------------------------
 void SafetyEngine::update(unsigned long deltaMs)
 {
-    // 1. Evaluate individual metric hysteresis
+    // 1. Evaluate individual metric hysteresis (invalid sensor data -> metric invalid)
     _evaluateMetrics();
 
     // 2. Update trend buffers and compute rates
     _updateTrends(deltaMs);
 
-    // 3. Compute weighted aggregate score
+    // 3. Aggregate (vetoes + weighted score) via SafetyCore
     _computeAggregate();
 
     // Determine instantaneous safety verdict
-    bool instantSafe = (_aggregateScore > 0.5f) && !_trendForceUnsafe();
+    bool instantSafe = _aggregateSafe && !_trendForceUnsafe();
 
     // Re-read timing config each cycle so live changes take effect
     const SafetyConfig& cfg = _settings.safety();
@@ -89,7 +83,7 @@ void SafetyEngine::update(unsigned long deltaMs)
     // Publish lock-free snapshot (Unknown until at least one sensor produced valid data)
     {
         bool haveData = (_snapVerdict.load(std::memory_order_acquire) != (uint8_t)SafetyVerdict::Unknown) ||
-                        !_isFailed(_sensors.bme280()) || !_isFailed(_sensors.mlx90614());
+                        _anyValid;
         if (haveData) {
             _snapVerdict.store((uint8_t)(_state == SafetyState::SAFE ? SafetyVerdict::Safe
                                                                      : SafetyVerdict::Unsafe),
@@ -100,118 +94,85 @@ void SafetyEngine::update(unsigned long deltaMs)
 }
 
 // ---------------------------------------------------------------------------
+// A sensor is usable when it is not FAILED, has produced valid data and that
+// data is fresh (last successful read within max(3x measure interval, 60 s)).
+// ---------------------------------------------------------------------------
+bool SafetyEngine::_sensorUsable(ISensor* s) const
+{
+    if (s == nullptr) return false;
+    if (s->health() == SensorHealth::FAILED) return false;
+    if (!s->hasValidData()) return false;
+    unsigned long limit = kStaleIntervalFactor * (unsigned long)_settings.hardware().measure_interval_ms;
+    if (limit < kStaleMinMs) limit = kStaleMinMs;
+    return (uint32_t)((uint32_t)millis() - s->lastSuccessMs()) <= limit;
+}
+
+// ---------------------------------------------------------------------------
 // Hysteresis evaluation for each metric
 // ---------------------------------------------------------------------------
 void SafetyEngine::_evaluateMetrics()
 {
+    using namespace safetycore;
     const SafetyConfig& cfg = _settings.safety();
-    bool bmeFailed  = _isFailed(_sensors.bme280());
-    bool mlxFailed  = _isFailed(_sensors.mlx90614());
+    bool bmeOk = _sensorUsable(_sensors.bme280());
+    bool mlxOk = _sensorUsable(_sensors.mlx90614());
 
-    // --- Temperature: safe when ambient > arm, unsafe when ambient < disarm ---
-    if (cfg.temperature.enabled && !bmeFailed) {
-        float ambient = _sensors.temperature();
-        if (_metricSafe[METRIC_TEMPERATURE]) {
-            // Currently safe -- flip to unsafe only when crossing disarm
-            if (ambient < cfg.temperature.disarm_value) {
-                _metricSafe[METRIC_TEMPERATURE] = false;
-            }
-        } else {
-            // Currently unsafe -- flip to safe only when crossing arm
-            if (ambient > cfg.temperature.arm_value) {
-                _metricSafe[METRIC_TEMPERATURE] = true;
-            }
-        }
-    }
+    struct Def {
+        const SafetyThreshold* th;
+        bool sensorOk;
+        float value;
+        Direction dir;
+    } defs[METRIC_COUNT] = {
+        { &cfg.temperature, bmeOk, _sensors.temperature(),                       Direction::SafeAbove },
+        { &cfg.sky_temp,    mlxOk, _sensors.skyTemperature(),                    Direction::SafeBelow },
+        { &cfg.humidity,    bmeOk, _sensors.humidity(),                          Direction::SafeBelow },
+        { &cfg.dew_margin,  bmeOk, _sensors.temperature() - _sensors.dewpoint(), Direction::SafeAbove },
+    };
 
-    // --- Sky temperature: safe when sky_temp < arm (clear), unsafe when sky_temp > disarm (cloudy) ---
-    if (cfg.sky_temp.enabled && !mlxFailed) {
-        float sky = _sensors.skyTemperature();
-        if (_metricSafe[METRIC_SKY_TEMP]) {
-            if (sky > cfg.sky_temp.disarm_value) {
-                _metricSafe[METRIC_SKY_TEMP] = false;
+    _anyValid = false;
+    for (uint8_t i = 0; i < METRIC_COUNT; i++) {
+        bool valid = defs[i].sensorOk && !isnan(defs[i].value);
+        _metricValid[i] = valid;
+        _metricValue[i] = defs[i].value;
+        if (valid) {
+            bool swapped = false;
+            _metricSafe[i] = hysteresisStep(_metricSafe[i], defs[i].value,
+                                            defs[i].th->arm_value, defs[i].th->disarm_value,
+                                            defs[i].dir, &swapped);
+            if (swapped && !_metricSwapped[i]) {
+                Serial.printf("# SafetyEngine: metric %u arm/disarm reversed -- treated as swapped\n", (unsigned)i);
             }
+            _metricSwapped[i] = swapped;
+            if (defs[i].th->enabled) _anyValid = true;
         } else {
-            if (sky < cfg.sky_temp.arm_value) {
-                _metricSafe[METRIC_SKY_TEMP] = true;
-            }
-        }
-    }
-
-    // --- Humidity: safe when humidity < arm, unsafe when humidity > disarm ---
-    if (cfg.humidity.enabled && !bmeFailed) {
-        float hum = _sensors.humidity();
-        if (_metricSafe[METRIC_HUMIDITY]) {
-            if (hum > cfg.humidity.disarm_value) {
-                _metricSafe[METRIC_HUMIDITY] = false;
-            }
-        } else {
-            if (hum < cfg.humidity.arm_value) {
-                _metricSafe[METRIC_HUMIDITY] = true;
-            }
-        }
-    }
-
-    // --- Dew margin: safe when (temp - dewpoint) > arm, unsafe when < disarm ---
-    if (cfg.dew_margin.enabled && !bmeFailed) {
-        float margin = _sensors.temperature() - _sensors.dewpoint();
-        if (_metricSafe[METRIC_DEW_MARGIN]) {
-            if (margin < cfg.dew_margin.disarm_value) {
-                _metricSafe[METRIC_DEW_MARGIN] = false;
-            }
-        } else {
-            if (margin > cfg.dew_margin.arm_value) {
-                _metricSafe[METRIC_DEW_MARGIN] = true;
-            }
+            // No trustworthy data: not safe; must cross arm again once data returns
+            _metricSafe[i] = false;
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Weighted aggregation -- skip failed / disabled metrics
+// Aggregation via SafetyCore (veto metrics + weighted advisory metrics)
 // ---------------------------------------------------------------------------
 void SafetyEngine::_computeAggregate()
 {
     const SafetyConfig& cfg = _settings.safety();
     const SafetyThreshold* thresholds[METRIC_COUNT] = {
-        &cfg.temperature,
-        &cfg.sky_temp,
-        &cfg.humidity,
-        &cfg.dew_margin
+        &cfg.temperature, &cfg.sky_temp, &cfg.humidity, &cfg.dew_margin
     };
 
-    bool bmeFailed = _isFailed(_sensors.bme280());
-    bool mlxFailed = _isFailed(_sensors.mlx90614());
-
-    // Determine which sensors are failed per metric
-    bool sensorFailed[METRIC_COUNT] = {
-        bmeFailed,    // temperature
-        mlxFailed,    // sky_temp
-        bmeFailed,    // humidity
-        bmeFailed     // dew_margin
-    };
-
-    float weightedSum = 0.0f;
-    float totalWeight = 0.0f;
-    uint8_t activeCount = 0;
-
+    safetycore::MetricInput in[METRIC_COUNT];
     for (uint8_t i = 0; i < METRIC_COUNT; i++) {
-        if (!thresholds[i]->enabled) continue;   // metric disabled by user
-        if (sensorFailed[i])         continue;   // sensor failed -- exclude
-
-        float w = thresholds[i]->weight;
-        totalWeight += w;
-        weightedSum += w * (_metricSafe[i] ? 1.0f : 0.0f);
-        activeCount++;
+        in[i].enabled = thresholds[i]->enabled;
+        in[i].veto    = thresholds[i]->veto;
+        in[i].weight  = thresholds[i]->weight;
+        in[i].safe    = _metricSafe[i];
+        in[i].valid   = _metricValid[i];
     }
-
-    if (activeCount == 0) {
-        // All sensors failed or all metrics disabled -- fail safe
-        _aggregateScore = 0.0f;
-        return;
-    }
-
-    _aggregateScore = (totalWeight > 0.0f) ? (weightedSum / totalWeight) : 0.0f;
+    safetycore::AggregateResult r = safetycore::aggregate(in, METRIC_COUNT);
+    _aggregateScore = r.score;
+    _aggregateSafe  = r.safe;
+    _vetoTripped    = r.vetoTripped;
 }
 
 // ---------------------------------------------------------------------------
@@ -229,39 +190,42 @@ void SafetyEngine::_updateTrends(unsigned long deltaMs)
     unsigned long intervalMs = (unsigned long)(_trendSampleIntervalS * 1000.0f);
 
     if (_trendSampleAccumMs >= intervalMs) {
-        _trendSampleAccumMs = 0;
+        _trendSampleAccumMs %= intervalMs;   // keep the remainder
 
-        // Sample current values (only if sensor is not failed)
-        if (!_isFailed(_sensors.bme280())) {
-            _tempHistory.add(_sensors.temperature());
-            _humidHistory.add(_sensors.humidity());
-        }
-        if (!_isFailed(_sensors.mlx90614())) {
-            _skyHistory.add(_sensors.skyTemperature());
-        }
+        // Invalid / stale data is stored as NaN (ignored by the regression)
+        _timeHistory.add((uint32_t)millis());
+        _tempHistory.add(_metricValid[METRIC_TEMPERATURE] ? _metricValue[METRIC_TEMPERATURE] : NAN);
+        _humidHistory.add(_metricValid[METRIC_HUMIDITY]   ? _metricValue[METRIC_HUMIDITY]    : NAN);
+        _skyHistory.add(_metricValid[METRIC_SKY_TEMP]     ? _metricValue[METRIC_SKY_TEMP]    : NAN);
     }
 
-    // Compute rates (units / minute)
-    _tempRate  = _computeRate(_tempHistory,  cfg.trend_window_s);
-    _humidRate = _computeRate(_humidHistory, cfg.trend_window_s);
-    _skyRate   = _computeRate(_skyHistory,   cfg.trend_window_s);
+    _tempRate  = _computeRate(_tempHistory);
+    _humidRate = _computeRate(_humidHistory);
+    _skyRate   = _computeRate(_skyHistory);
 }
 
-float SafetyEngine::_computeRate(const CircularBuffer<float, 12>& buf, float windowS) const
+// Regression slope over actual timestamps; NaN when < 3 valid samples
+float SafetyEngine::_computeRate(const CircularBuffer<float, 12>& buf) const
 {
-    if (buf.count() < 2) return 0.0f;
-    float deltaVal = buf.newest() - buf.oldest();
-    float windowMin = windowS / 60.0f;
-    if (windowMin < 0.001f) return 0.0f;
-    return deltaVal / windowMin;
+    float    v[12];
+    uint32_t t[12];
+    size_t n = buf.count();
+    for (size_t i = 0; i < n; i++) {
+        v[i] = buf.at(i);
+        t[i] = _timeHistory.at(i);
+    }
+    return safetycore::trendRatePerMin(v, t, n);
 }
 
+// Trend rule: rapid humidity rise (%RH/min, settings trend_threshold) or rapid
+// sky temperature rise (degC/min, kTrendThresholdCPerMin) forces UNSAFE.
+// NaN rate (not enough data) => the rule does not fire. _tempRate is exposed
+// for diagnostics only (no temperature trend rule).
 bool SafetyEngine::_trendForceUnsafe() const
 {
-    float threshold = _settings.safety().trend_threshold;
-    // Rapid humidity increase or sky temperature increase -> force unsafe
-    if (_humidRate > threshold) return true;
-    if (_skyRate > threshold)   return true;
+    float humThreshold = _settings.safety().trend_threshold;
+    if (!isnan(_humidRate) && _humidRate > humThreshold) return true;
+    if (!isnan(_skyRate)   && _skyRate   > kTrendThresholdCPerMin) return true;
     return false;
 }
 
@@ -270,22 +234,48 @@ bool SafetyEngine::_trendForceUnsafe() const
 // ---------------------------------------------------------------------------
 void SafetyEngine::statusJson(JsonObject& root) const
 {
+    const SafetyConfig& cfg = _settings.safety();
+    const SafetyThreshold* thresholds[METRIC_COUNT] = {
+        &cfg.temperature, &cfg.sky_temp, &cfg.humidity, &cfg.dew_margin
+    };
+    static const char* const names[METRIC_COUNT] = { "temperature", "sky_temp", "humidity", "dew_margin" };
+
     root[F("state")] = stateToString(_state);
     root[F("is_safe")] = isSafe();
     root[F("aggregate_score")] = _aggregateScore;
 
-    // Per-metric status
-    JsonObject metrics = root.createNestedObject(F("metrics"));
-    metrics[F("temperature_safe")] = _metricSafe[METRIC_TEMPERATURE];
-    metrics[F("sky_temp_safe")]    = _metricSafe[METRIC_SKY_TEMP];
-    metrics[F("humidity_safe")]    = _metricSafe[METRIC_HUMIDITY];
-    metrics[F("dew_margin_safe")]  = _metricSafe[METRIC_DEW_MARGIN];
+    SafetySnapshot snap = snapshot();
+    root[F("verdict")] = (snap.verdict == SafetyVerdict::Safe)   ? "Safe"
+                       : (snap.verdict == SafetyVerdict::Unsafe) ? "Unsafe" : "Unknown";
+    root[F("veto_tripped")] = _vetoTripped;
 
-    // Trends
+    // Old flat per-metric keys (now at the root; "metrics" is the detailed object)
+    root[F("temperature_safe")] = _metricSafe[METRIC_TEMPERATURE];
+    root[F("sky_temp_safe")]    = _metricSafe[METRIC_SKY_TEMP];
+    root[F("humidity_safe")]    = _metricSafe[METRIC_HUMIDITY];
+    root[F("dew_margin_safe")]  = _metricSafe[METRIC_DEW_MARGIN];
+
+    // Detailed per-metric status keyed by name (matches what data/www/js/app.js iterates).
+    // "value" is omitted when unavailable.
+    JsonObject metrics = root.createNestedObject(F("metrics"));
+    for (uint8_t i = 0; i < METRIC_COUNT; i++) {
+        JsonObject m = metrics.createNestedObject(names[i]);
+        if (!isnan(_metricValue[i])) m[F("value")] = _metricValue[i];
+        m[F("safe")]    = _metricSafe[i];
+        m[F("veto")]    = thresholds[i]->veto;
+        m[F("valid")]   = _metricValid[i];
+        m[F("enabled")] = thresholds[i]->enabled;
+        m[F("thresholds_swapped")] = _metricSwapped[i];
+    }
+
+    // Trends (null when there is not enough data)
     JsonObject trends = root.createNestedObject(F("trends"));
-    trends[F("temp_rate_per_min")]     = _tempRate;
-    trends[F("humidity_rate_per_min")] = _humidRate;
-    trends[F("sky_temp_rate_per_min")] = _skyRate;
+    if (!isnan(_tempRate))  trends[F("temp_rate_per_min")]     = _tempRate;
+    else                    trends[F("temp_rate_per_min")]     = nullptr;
+    if (!isnan(_humidRate)) trends[F("humidity_rate_per_min")] = _humidRate;
+    else                    trends[F("humidity_rate_per_min")] = nullptr;
+    if (!isnan(_skyRate))   trends[F("sky_temp_rate_per_min")] = _skyRate;
+    else                    trends[F("sky_temp_rate_per_min")] = nullptr;
     trends[F("trend_forcing_unsafe")]  = _trendForceUnsafe();
 
     // Timers

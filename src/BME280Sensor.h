@@ -17,6 +17,9 @@ public:
     SensorHealth health() const override;
     uint16_t     consecutiveFailures() const override { return _consecutiveFailures; }
     bool         tryReconnect() override;
+    void         setAddress(uint8_t a) { _address = a; }
+    uint32_t     lastSuccessMs() const override { return _lastSuccessMs; }
+    bool         hasValidData() const override { return _hasData; }
     void         toJson(JsonObject& obj) const override;
 
     // Typed accessors
@@ -30,6 +33,8 @@ private:
     TwoWire&        _wire;
     uint8_t         _address;
     bool            _initialized = false;
+    bool            _hasData = false;
+    uint32_t        _lastSuccessMs = 0;
 
     // Latest readings
     float _temperature = NAN;
@@ -42,6 +47,11 @@ private:
     unsigned long _totalReads           = 0;
     unsigned long _failedReads          = 0;
     unsigned long _lastReconnectAttempt = 0;
+
+    // Plausibility ranges -- readings outside are treated as a failed read
+    static constexpr float T_MIN_C = -50.0f, T_MAX_C = 70.0f;
+    static constexpr float RH_MIN = 0.0f,    RH_MAX = 100.0f;
+    static constexpr float P_MIN_HPA = 300.0f, P_MAX_HPA = 1100.0f;
 
     static constexpr uint16_t DEGRADED_THRESHOLD     = 1;
     static constexpr uint16_t FAILED_THRESHOLD       = 5;

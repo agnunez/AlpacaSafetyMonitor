@@ -7,6 +7,14 @@
 #include "SettingsManager.h"
 #include "Config.h"
 
+// Non-blocking WiFi timing / setup-AP tunables (candidates to become configurable)
+static constexpr unsigned long WIFI_BACKOFF_MIN_MS   = 5000;     // reconnect backoff start
+static constexpr unsigned long WIFI_BACKOFF_MAX_MS   = 60000;    // reconnect backoff cap
+static constexpr unsigned long WIFI_AP_RETRY_MS      = 300000;   // AP mode: retry stored networks every 5 min
+static constexpr unsigned long WIFI_AP_POSTPONE_MS   = 30000;    // AP mode: postpone retry while a client is on the AP
+static constexpr unsigned long WIFI_AP_SHUTDOWN_MS   = 60000;    // AP kept this long after STA connect (if no clients)
+static constexpr const char*   WIFI_AP_PASSWORD      = "alpaca-setup";  // WPA2 password of the setup AP (>= 8 chars; "" = open)
+
 enum class WiFiState {
     DISCONNECTED,
     CONNECTING,
@@ -55,7 +63,25 @@ private:
     char _pendingSsid[33];
     char _pendingPassword[65];
 
-    bool _connectToNetwork(const char* ssid, const char* password);
+    // Non-blocking state machine internals
+    char          _hostnameClean[33];
+    uint8_t       _connIdx = 0;
+    unsigned long _attemptStart = 0;
+    unsigned long _nextRetryAt = 0;
+    unsigned long _backoffMs = WIFI_BACKOFF_MIN_MS;
+    unsigned long _apRetryAt = 0;
+    unsigned long _apStopAt = 0;
+    bool _staAttempt = false;     // a WiFi.begin() attempt is in flight
+    bool _singleTarget = false;   // attempt only _connIdx (user-requested connect)
+    bool _bootPass = false;       // first pass after boot (failure -> AP mode)
+    bool _apRunning = false;      // setup AP is up
+    bool _apForced = false;       // AP forced by button: no STA retries / no auto shutdown
+
+    void _applyHostname();
+    void _startAttempt(uint8_t idx);
+    void _attemptTimedOut();
+    void _onConnected();
+    void _stopAp();
     void _addCredential(const char* ssid, const char* password);
     void _sortCredentialsByPriority();
     void _updateLed();

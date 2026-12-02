@@ -2,19 +2,21 @@
 
 #define sgn(x) ((x) < 0 ? -1 : ((x) > 0 ? 1 : 0))
 
-MLX90614Sensor::MLX90614Sensor(TwoWire& wire)
+MLX90614Sensor::MLX90614Sensor(TwoWire& wire, uint8_t address)
     : _wire(wire)
+    , _address(address)
 {
 }
 
 bool MLX90614Sensor::begin()
 {
-    _initialized = _mlx.begin(0x5A, &_wire);
+    // Adafruit begin() deletes its previous I2C device before re-creating it (no leak on retry)
+    _initialized = _mlx.begin(_address, &_wire);
     if (_initialized) {
         _consecutiveFailures = 0;
         Serial.println(F("# MLX90614: initialized OK"));
     } else {
-        Serial.println(F("# MLX90614: init FAILED"));
+        Serial.printf("# MLX90614: init FAILED at address 0x%02X\n", _address);
     }
     return _initialized;
 }
@@ -40,6 +42,13 @@ bool MLX90614Sensor::read()
         return false;
     }
 
+    if (ta < TA_MIN_C || ta > TA_MAX_C || to < TO_MIN_C || to > TO_MAX_C) {
+        _failedReads++;
+        _consecutiveFailures++;
+        Serial.printf("# MLX90614: reading out of range (Ta=%.1f To=%.1f)\n", ta, to);
+        return false;
+    }
+
     _ambientTemp = ta;
     _objectTemp  = to;
 
@@ -50,12 +59,16 @@ bool MLX90614Sensor::read()
     addSkyReading(_skyTemperature);
     _noiseDb = noiseDbCalc();
 
-    // Cloud cover: linear mapping clamped to 0-100%
+    // Cloud cover: UNCALIBRATED ESTIMATE. Linear mapping of the AAG-style
+    // corrected sky temperature (tsky_calc, already compensated for ambient),
+    // clamped to 0-100%. Not a calibrated measurement.
     _cloudCover = 100.0f + (_skyTemperature * 6.0f);
     if (_cloudCover > 100.0f) _cloudCover = 100.0f;
     if (_cloudCover < 0.0f)   _cloudCover = 0.0f;
 
     _consecutiveFailures = 0;
+    _hasData = true;
+    _lastSuccessMs = (uint32_t)millis();
     return true;
 }
 
@@ -119,31 +132,24 @@ float MLX90614Sensor::tsky_calc(float ts, float ta)
 // ---------------------------------------------------------------------------
 void MLX90614Sensor::addSkyReading(float skyTemp)
 {
-    // Compute RMS before adding (over current buffer contents)
+    // RMS over the samples already in the buffer (before adding the new one)
     float rmsVal = _skyBuffer.rms();
-
-    // Record position before adding
-    size_t idx = _skyBuffer.count() < 24 ? _skyBuffer.count() : 0;
-    // We track index manually because CircularBuffer doesn't expose it
-    // Use a simpler approach: compute noise from deviation at current position
     _skyBuffer.add(skyTemp);
 
-    // Noise at this sample = |value| - RMS  (original formula)
-    // Store in parallel array at the same index the buffer would use
-    static size_t cbIdx = 0;
-    _cbNoise[cbIdx] = fabs(skyTemp) - rmsVal;
-    cbIdx = (cbIdx + 1) % 24;
+    // Noise at this sample = |value| - RMS  (original formula), stored per instance
+    _cbNoise[_noiseIdx] = fabsf(skyTemp) - rmsVal;
+    _noiseIdx = (_noiseIdx + 1) % 24;
+    if (_noiseCount < 24) _noiseCount++;
 }
 
 float MLX90614Sensor::noiseDbCalc() const
 {
-    float n = 0;
-    size_t count = _skyBuffer.count();
-    if (count == 0) return 0;
+    if (_noiseCount == 0) return 0;
 
-    for (size_t i = 0; i < 24; i++) {
+    float n = 0;
+    for (size_t i = 0; i < _noiseCount; i++) {   // only filled slots
         n += _cbNoise[i] * _cbNoise[i];
     }
     if (n == 0) return 0;
-    return 10.0f * log10(n);
+    return 10.0f * log10f(n);
 }

@@ -63,6 +63,10 @@ void SettingsManager::applyDefaults()
     _dome.min_travel_ms      = DEFAULT_DOME_MIN_TRAVEL_MS;
     _dome.endstop_release_ms = DEFAULT_DOME_ENDSTOP_RELEASE_MS;
     _dome.override_expiry_s  = DEFAULT_DOME_OVERRIDE_EXPIRY_S;
+    _dome.stale_safety_ms    = DEFAULT_DOME_STALE_SAFETY_MS;
+    _dome.boot_grace_ms      = DEFAULT_DOME_BOOT_GRACE_MS;
+    _dome.supervisor_backoff_ms = DEFAULT_DOME_SUP_BACKOFF_MS;
+    _dome.supervisor_max_attempts = DEFAULT_DOME_SUP_MAX_ATTEMPTS;
     _dome.last_state         = 4;  // Error
     memset(_dome.unique_id, 0, sizeof(_dome.unique_id));
 
@@ -206,6 +210,10 @@ void SettingsManager::_writeDomeJson(JsonObject& obj)
     obj["min_travel_ms"] = _dome.min_travel_ms;
     obj["endstop_release_ms"] = _dome.endstop_release_ms;
     obj["override_expiry_s"] = _dome.override_expiry_s;
+    obj["stale_safety_ms"] = _dome.stale_safety_ms;
+    obj["boot_grace_ms"] = _dome.boot_grace_ms;
+    obj["supervisor_backoff_ms"] = _dome.supervisor_backoff_ms;
+    obj["supervisor_max_attempts"] = _dome.supervisor_max_attempts;
     obj["unique_id"] = _dome.unique_id;   // informational; never imported
 }
 
@@ -242,6 +250,10 @@ void SettingsManager::_readDomeJson(JsonObject& obj)
     _dome.min_travel_ms = obj["min_travel_ms"] | _dome.min_travel_ms;
     _dome.endstop_release_ms = obj["endstop_release_ms"] | _dome.endstop_release_ms;
     _dome.override_expiry_s = obj["override_expiry_s"] | _dome.override_expiry_s;
+    _dome.stale_safety_ms = obj["stale_safety_ms"] | _dome.stale_safety_ms;
+    _dome.boot_grace_ms = obj["boot_grace_ms"] | _dome.boot_grace_ms;
+    _dome.supervisor_backoff_ms = obj["supervisor_backoff_ms"] | _dome.supervisor_backoff_ms;
+    _dome.supervisor_max_attempts = obj["supervisor_max_attempts"] | _dome.supervisor_max_attempts;
 }
 
 void SettingsManager::_generateDomeUUID(char* out, size_t out_size)
@@ -299,6 +311,10 @@ bool SettingsManager::loadDomeFromNVS()
     _dome.min_travel_ms = _nvs.getULong("t_mintrv", _dome.min_travel_ms);
     _dome.endstop_release_ms = _nvs.getULong("t_estrel", _dome.endstop_release_ms);
     _dome.override_expiry_s = _nvs.getULong("ovr_exp_s", _dome.override_expiry_s);
+    _dome.stale_safety_ms = _nvs.getULong("t_stale", _dome.stale_safety_ms);
+    _dome.boot_grace_ms = _nvs.getULong("t_grace", _dome.boot_grace_ms);
+    _dome.supervisor_backoff_ms = _nvs.getULong("t_supbo", _dome.supervisor_backoff_ms);
+    _dome.supervisor_max_attempts = _nvs.getULong("sup_maxatt", _dome.supervisor_max_attempts);
     _dome.last_state = _nvs.getUChar("state", _dome.last_state);
 
     String uid = _nvs.getString("uid", "");
@@ -354,6 +370,10 @@ bool SettingsManager::saveDomeToNVS()
     _nvs.putULong("t_mintrv", _dome.min_travel_ms);
     _nvs.putULong("t_estrel", _dome.endstop_release_ms);
     _nvs.putULong("ovr_exp_s", _dome.override_expiry_s);
+    _nvs.putULong("t_stale", _dome.stale_safety_ms);
+    _nvs.putULong("t_grace", _dome.boot_grace_ms);
+    _nvs.putULong("t_supbo", _dome.supervisor_backoff_ms);
+    _nvs.putULong("sup_maxatt", _dome.supervisor_max_attempts);
     _nvs.putUChar("state", _dome.last_state);
     if (strlen(_dome.unique_id) == 32) {
         _nvs.putString("uid", _dome.unique_id);

@@ -38,6 +38,8 @@ public:
     void setOnChange(StateChangeCallback cb) { _onChange = cb; }
     void setOnPersist(std::function<void(ShutterStatus)> cb) { _onPersist = cb; }
     void setBootHint(uint8_t hint) { _bootHint = hint; }   // logging only
+    // Alarm indication: beacon blinks while idle (moving always keeps it on)
+    void setAlarmBeacon(bool on) { _alarmBeacon = on; }
 
     // --- accessors ---
     ShutterStatus status() const { return _status; }
@@ -46,6 +48,7 @@ public:
     bool stopHeld() const { return _stop.stable; }
     bool isMoving() const { return _status == ShutterStatus::Opening || _status == ShutterStatus::Closing; }
     bool beaconOn() const { return _beacon; }
+    ErrorCause errorCause() const { return _cause; }   // None unless status() == Error
     const char* lastReason() const { return _reason; }
     uint8_t bootHint() const { return _bootHint; }
 
@@ -87,6 +90,8 @@ private:
 
     bool     _beacon = false;
     bool     _beaconInit = false;
+    bool     _alarmBeacon = false;
+    ErrorCause _cause = ErrorCause::Unconfigured;
 
     bool     _overrideOn = false;
     uint32_t _overrideSinceMs = 0;
@@ -101,7 +106,7 @@ private:
 
     // helpers
     void setStatus(ShutterStatus s, const char* reason);
-    void enterError(const char* reason, uint32_t now);
+    void enterError(const char* reason, uint32_t now, ErrorCause cause);
     void stopMotor(uint32_t now);
     void startDriving(uint32_t now);
     void finishMove(ShutterStatus s, const char* reason, uint32_t now);

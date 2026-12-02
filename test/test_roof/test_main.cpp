@@ -379,6 +379,73 @@ TEST(gate_reverse_midtravel_no_deadtime) {
     TEST_ASSERT_EQUAL(ST(Closing), (int)r.sm.status());
 }
 
+TEST(error_causes) {
+    {   // position unknown at boot
+        Rig r(t0); r.boot(false, false);
+        TEST_ASSERT_EQUAL((int)ErrorCause::Unknown, (int)r.sm.errorCause());
+    }
+    {   // both endstops at boot
+        Rig r(t0); r.boot(true, true);
+        TEST_ASSERT_EQUAL((int)ErrorCause::BothEndstops, (int)r.sm.errorCause());
+    }
+    {   // unconfigured
+        RoofParams p = defParams(); p.driver_type = DriverType::None;
+        Rig r(t0, p); r.boot(false, true);
+        TEST_ASSERT_EQUAL((int)ErrorCause::Unconfigured, (int)r.sm.errorCause());
+    }
+    {   // timeout (hbridge: after its own retry), then cause clears when moving again
+        Rig r(t0); r.boot(false, true);
+        r.startOpening(); r.io.ec = false;
+        r.step(200000);
+        TEST_ASSERT_EQUAL(ST(Error), (int)r.sm.status());
+        TEST_ASSERT_EQUAL((int)ErrorCause::Timeout, (int)r.sm.errorCause());
+        r.safe = false;
+        r.sm.setOverride(true, r.t);
+        TEST_ASSERT_EQUAL((int)DomeCommandResult::Accepted, (int)r.sm.close(r.t));
+        r.step(100);
+        TEST_ASSERT_EQUAL(ST(Closing), (int)r.sm.status());
+        TEST_ASSERT_EQUAL((int)ErrorCause::None, (int)r.sm.errorCause());
+    }
+    {   // abort
+        Rig r(t0); r.boot(false, true);
+        r.startOpening(); r.io.ec = false; r.step(500);
+        r.sm.abort(); r.step(100);
+        TEST_ASSERT_EQUAL((int)ErrorCause::Aborted, (int)r.sm.errorCause());
+    }
+    {   // driver fault
+        Rig r(t0); r.boot(false, true);
+        r.startOpening(); r.io.ec = false; r.step(500);
+        r.d.flt = DriverFault::Overcurrent; r.step(100);
+        TEST_ASSERT_EQUAL((int)ErrorCause::DriverFault, (int)r.sm.errorCause());
+    }
+    {   // plausibility: opposite endstop while closed
+        Rig r(t0); r.boot(false, true);
+        r.io.ec = false; r.io.eo = true; r.step(200);
+        TEST_ASSERT_EQUAL(ST(Error), (int)r.sm.status());
+        TEST_ASSERT_EQUAL((int)ErrorCause::Plausibility, (int)r.sm.errorCause());
+    }
+    {   // STOP button
+        RoofParams p = defParams(); p.button_stop_enabled = true;
+        Rig r(t0, p); r.boot(false, true);
+        r.io.bs = true; r.step(200);
+        TEST_ASSERT_EQUAL((int)ErrorCause::StopPressed, (int)r.sm.errorCause());
+    }
+}
+
+TEST(alarm_beacon_blinks_when_idle) {
+    Rig r(t0); r.boot(false, true);
+    r.step(100);
+    TEST_ASSERT_FALSE(r.io.beacon);
+    r.sm.setAlarmBeacon(true);
+    bool sawOn = false, sawOff = false;
+    for (int i = 0; i < 300; i++) { r.step(10); (r.io.beacon ? sawOn : sawOff) = true; }
+    TEST_ASSERT_TRUE(sawOn);
+    TEST_ASSERT_TRUE(sawOff);
+    r.sm.setAlarmBeacon(false);
+    r.step(20);
+    TEST_ASSERT_FALSE(r.io.beacon);
+}
+
 int main(int, char**)
 {
     UNITY_BEGIN();
@@ -405,5 +472,7 @@ int main(int, char**)
     RUN2(local_open_button_blocked_by_safety);
     RUN2(button_held_at_boot_does_not_move);
     RUN2(gate_reverse_midtravel_no_deadtime);
+    RUN2(error_causes);
+    RUN2(alarm_beacon_blinks_when_idle);
     return UNITY_END();
 }

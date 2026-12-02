@@ -34,7 +34,10 @@ public:
     // JSON health report for web UI / diagnostics
     String healthJson() const;
 
-    // Tear down and re-initialize Wire bus with (possibly new) pin settings
+    // Re-initialize the Wire bus and both sensors from the current settings
+    // (I2C pins and sensor addresses). Sensor instances are reused (never
+    // deleted), so pointers returned by bme280()/mlx90614() stay valid.
+    // Call from loop() context only (not from an async web handler).
     void reconfigureI2C();
 
     // Direct sensor access (for advanced callers)
@@ -48,6 +51,14 @@ private:
     BME280Sensor*   _bme  = nullptr;
     MLX90614Sensor* _mlx  = nullptr;
 
+    unsigned long   _lastBusRecoveryMs = 0;
+
+    // Bus/transaction timeout so a stuck slave cannot block loop() for long
+    static constexpr uint16_t I2C_TIMEOUT_MS = 50;
+    static constexpr unsigned long BUS_RECOVERY_INTERVAL_MS = 10000;
+
     void _initWire();
-    void _destroySensors();
+    // If SDA is held low by a slave, clock SCL up to 9 times + STOP. Wire must be ended.
+    static void _recoverBusIfStuck(int sda, int scl);
+    bool _beginSensors();
 };

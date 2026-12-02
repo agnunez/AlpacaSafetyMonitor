@@ -34,6 +34,30 @@ DomeDevice dome(domeController);
 
 unsigned long lastUpdate = 0;
 bool previousSafe = false;
+static volatile bool i2cReconfigPending = false;   // set by /api/hardware POST
+
+// Runs in loop(): the only place that persists roof state and talks to MQTT
+static void handleRoofEvent(const RoofEvent& ev)
+{
+    ShutterStatus st = (ShutterStatus)ev.status;
+    switch (ev.type) {
+        case RoofEvent::StateChange:
+            Serial.printf("# DomeController: state -> %d [%s]\n", (int)ev.status, ev.text);
+            mqttClient.publishDomeState((int)ev.status, ev.text);
+            // fallthrough: Open/Closed/Error are persisted as boot hint
+        case RoofEvent::Persist:
+            if ((st == ShutterStatus::Open || st == ShutterStatus::Closed || st == ShutterStatus::Error) &&
+                settings.dome().last_state != ev.status) {
+                settings.saveDomeStateToNVS(ev.status);
+            }
+            break;
+        case RoofEvent::AlarmRaised:
+        case RoofEvent::AlarmCleared:
+            Serial.printf("# DomeController: %s\n", ev.text);
+            mqttClient.publishDomeState((int)ev.status, ev.text);
+            break;
+    }
+}
 
 void setup()
 {
@@ -46,24 +70,13 @@ void setup()
     settings.begin();
     apiAuthInit(&settings);
 
-    // Connect to WiFi (tries stored networks, falls back to captive portal)
+    // Roof first: the driver outputs get their idle level and the roof task (state machine +
+    // supervisor, core 1) starts before WiFi / web server / sensors come up.
+    domeController.begin();
+
+    // WiFi: begin() does not block; the connection is established from wifiManager.loop().
+    // The web server / Alpaca start regardless of the WiFi state.
     wifiManager.begin();
-
-    // Wait for WiFi connection or AP mode (max 30s)
-    unsigned long wifiStart = millis();
-    while (!wifiManager.isConnected() &&
-           wifiManager.getState() != WiFiState::AP_MODE &&
-           millis() - wifiStart < 30000) {
-        wifiManager.loop();
-        delay(100);
-    }
-
-    if (wifiManager.isConnected()) {
-        Serial.print(F("# Connected - IP: "));
-        Serial.println(WiFi.localIP());
-    } else {
-        Serial.println(F("# Running in AP mode for configuration"));
-    }
 
     // Start ASCOM Alpaca server
     alpacaServer.begin(ALPACA_UDP_PORT, ALPACA_TCP_PORT);
@@ -145,10 +158,16 @@ void setup()
         }
         const char* h = obj["hostname"];
         if (h) strlcpy(hw.hostname, h, sizeof(hw.hostname));
+        const int8_t  oldSda = hw.i2c_sda, oldScl = hw.i2c_scl;
+        const uint8_t oldBme = hw.bme280_addr, oldMlx = hw.mlx90614_addr;
         hw.i2c_sda = obj["i2c_sda"] | hw.i2c_sda;
         hw.i2c_scl = obj["i2c_scl"] | hw.i2c_scl;
         hw.bme280_addr = obj["bme280_addr"] | hw.bme280_addr;
         hw.mlx90614_addr = obj["mlx90614_addr"] | hw.mlx90614_addr;
+        if (hw.i2c_sda != oldSda || hw.i2c_scl != oldScl ||
+            hw.bme280_addr != oldBme || hw.mlx90614_addr != oldMlx) {
+            i2cReconfigPending = true;   // applied from loop(), never from the async task
+        }
         hw.wifi_led_pin = obj["wifi_led_pin"] | hw.wifi_led_pin;
         hw.measure_interval_ms = obj["measure_interval_ms"] | hw.measure_interval_ms;
         settings.saveSettings();
@@ -214,7 +233,7 @@ void setup()
 
     // Dome config GET (driver, pins, timing, live state)
     srv->on("/api/dome", HTTP_GET, [](AsyncWebServerRequest *request) {
-        DynamicJsonDocument doc(2048);
+        DynamicJsonDocument doc(2560);
         JsonObject root = doc.to<JsonObject>();
         const DomeConfig& dm = settings.dome();
         root["driver_type"]        = dm.driver_type;
@@ -246,19 +265,29 @@ void setup()
         root["min_travel_ms"]      = dm.min_travel_ms;
         root["endstop_release_ms"] = dm.endstop_release_ms;
         root["override_expiry_s"]  = dm.override_expiry_s;
-        root["safety_override"]    = domeController.safetyOverride();   // RAM only
+        root["stale_safety_ms"]    = dm.stale_safety_ms;
+        root["boot_grace_ms"]      = dm.boot_grace_ms;
+        root["supervisor_backoff_ms"]  = dm.supervisor_backoff_ms;
+        root["supervisor_max_attempts"] = dm.supervisor_max_attempts;
         root["unique_id"]          = dm.unique_id;
-        // Live state
-        int s = (int)domeController.shutterStatus();
+        // Live state (from the roof task's status snapshot)
+        RoofSnapshot rs = domeController.snapshot();
+        root["safety_override"]    = rs.overrideActive;   // RAM only
+        int s = (int)rs.status;
         const char* names[] = {"Open","Closed","Opening","Closing","Error"};
         root["shutter_status"]  = s;
         root["shutter_name"]    = (s >= 0 && s <= 4) ? names[s] : "Unknown";
-        root["shutter_reason"]  = domeController.lastReason();
-        root["endstop_open"]    = domeController.endstopOpen();
-        root["endstop_closed"]  = domeController.endstopClosed();
+        root["shutter_reason"]  = rs.reason;
+        root["endstop_open"]    = rs.endstopOpen;
+        root["endstop_closed"]  = rs.endstopClosed;
         root["running_driver_type"] = (int)domeController.runningDriverType();
         root["driver_name"]     = domeController.driverName();
-        root["driver_fault"]    = (int)domeController.driverFault();
+        root["driver_fault"]    = (int)rs.fault;
+        root["alarm"]           = rs.alarm;
+        root["alarm_reason"]    = rs.alarmReason;
+        root["error_cause"]     = DomeController::causeName(rs.cause);
+        root["effective_safety"] = RoofSupervisor::effName(rs.eff);
+        root["safety_age_ms"]   = rs.safetyAgeMs;
 
         String out;
         serializeJson(doc, out);
@@ -289,7 +318,7 @@ void setup()
                 driverChanged = (nc.driver_type != dm.driver_type);
             }
             if (driverChanged) {
-                if (domeController.isMoving()) { bad("roof must be idle to change driver type"); return; }
+                if (domeController.snapshot().moving) { bad("roof must be idle to change driver type"); return; }
                 if (!(obj["confirm_driver_change"] | false)) {
                     bad("confirm_driver_change required to change driver type");
                     return;
@@ -324,6 +353,10 @@ void setup()
             nc.min_travel_ms      = obj["min_travel_ms"]      | nc.min_travel_ms;
             nc.endstop_release_ms = obj["endstop_release_ms"] | nc.endstop_release_ms;
             nc.override_expiry_s  = obj["override_expiry_s"]  | nc.override_expiry_s;
+            nc.stale_safety_ms    = obj["stale_safety_ms"]    | nc.stale_safety_ms;
+            nc.boot_grace_ms      = obj["boot_grace_ms"]      | nc.boot_grace_ms;
+            nc.supervisor_backoff_ms   = obj["supervisor_backoff_ms"]   | nc.supervisor_backoff_ms;
+            nc.supervisor_max_attempts = obj["supervisor_max_attempts"] | nc.supervisor_max_attempts;
 
             char verr[96];
             if (!validateDomeConfig(nc, settings.hardware(), verr, sizeof(verr))) {
@@ -348,12 +381,14 @@ void setup()
             dm = nc;
             settings.saveDomeToNVS();
 
-            // Safety override is RAM-only (expires automatically)
+            // Safety override is RAM-only (expires automatically); applied by the roof task
             if (obj.containsKey("safety_override")) {
-                domeController.setSafetyOverride(obj["safety_override"] | false);
+                bool want = obj["safety_override"] | false;
+                if (want != domeController.safetyOverride()) domeController.setSafetyOverride(want);
             }
 
-            // Hot-reload timing parameters (driver type and pins apply after reboot)
+            // Hot-reload timing parameters: copied to the roof task, applied while idle
+            // (driver type and pins apply after reboot)
             domeController.reloadTimeoutsFromSettings();
 
             char resp[64];
@@ -400,13 +435,6 @@ void setup()
     // Initialize sensors with configured I2C pins
     sensorManager.begin();
 
-    // Initialize Dome controller (loads NVS, configures pins, determines boot state)
-    domeController.begin();
-    domeController.setStateChangeCallback(
-        [](ShutterStatus s, const char* reason) {
-            mqttClient.publishDomeState((int)s, reason);
-        });
-
     // Initialize MQTT (no-op if disabled)
     mqttClient.begin();
 
@@ -438,8 +466,14 @@ void loop()
     // Periodic sensor update and safety evaluation
     unsigned long now = millis();
 
-    // Dome state machine (every iteration -- needs ms resolution for debouncing/timeouts)
-    domeController.update((uint32_t)now);
+    // Roof task events -> log, NVS persistence, MQTT (all of that must stay out of the roof task)
+    RoofEvent ev;
+    while (domeController.popEvent(ev)) handleRoofEvent(ev);
+
+    if (i2cReconfigPending) {
+        i2cReconfigPending = false;
+        sensorManager.reconfigureI2C();
+    }
 
     unsigned long interval = settings.hardware().measure_interval_ms;
     if (interval < 3000) interval = 3000; // enforce minimum

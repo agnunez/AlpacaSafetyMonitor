@@ -21,19 +21,13 @@ bool SafetyMonitorDevice::begin()
 }
 
 // ---------------------------------------------------------------------------
-// Propagate safety verdict from SafetyEngine. Auto-close-only: never auto-opens.
-// Opening is allowed only via explicit ASCOM Dome client command (NINA, etc.).
+// Remember the raw engine verdict (diagnostics). Automatic closing is done by the
+// RoofSupervisor inside the roof task (level triggered), not here. The IsSafe value
+// reported to Alpaca is the supervisor's effective safety (Unknown/stale => false).
 // ---------------------------------------------------------------------------
 void SafetyMonitorDevice::updateSafetyState(bool safe)
 {
-    bool previous = _issafe;
     _issafe = safe;
-
-    if (!safe && previous) {
-        // Transition to unsafe -- close shutter (dome will ignore if already Closed)
-        _dome.closeShutter();
-        Serial.println(F("# SafetyMonitorDevice: UNSAFE -> closing shutter"));
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -41,7 +35,7 @@ void SafetyMonitorDevice::updateSafetyState(bool safe)
 // ---------------------------------------------------------------------------
 void SafetyMonitorDevice::aGetIsSafe(AsyncWebServerRequest* request)
 {
-    _alpacaServer->respond(request, _issafe);
+    _alpacaServer->respond(request, _dome.isSafeEffective());
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +123,6 @@ void SafetyMonitorDevice::aWriteJson(JsonObject& root)
     obj_state[F("#Pressure")]             = _engine._sensors.pressure();
     obj_state[F("#Time_to_Open")]         = _engine.timeToOpen();
     obj_state[F("#Time_to_Close")]        = _engine.timeToClose();
-    obj_state[F("#Safety_Monitor_Status")] = _issafe;
+    obj_state[F("#Safety_Monitor_Status")] = _dome.isSafeEffective();
     obj_state[F("#Safety_State")]         = SafetyEngine::stateToString(_engine.state());
 }

@@ -36,6 +36,19 @@ enum class DomeCommandResult : uint8_t {
     Faulted                   // refused: driver fault, both endstops active or STOP held
 };
 
+// Why the state machine is in ShutterStatus::Error (consumed by RoofSupervisor)
+enum class ErrorCause : uint8_t {
+    None,
+    Timeout,        // move timeout (after the state machine's own retry)
+    DriverFault,    // driver reported a fault (see DriverFault)
+    BothEndstops,
+    Plausibility,   // endstop plausibility (too fast / not released / opposite endstop at rest)
+    StopPressed,
+    Unknown,        // position unknown (boot, neither endstop active)
+    Aborted,
+    Unconfigured
+};
+
 // Plain copy of all timing / behaviour parameters (no references into settings).
 struct RoofParams {
     DriverType driver_type      = DriverType::None;
@@ -47,6 +60,11 @@ struct RoofParams {
     uint32_t min_travel_ms      = 5000;
     uint32_t endstop_release_ms = 5000;
     uint32_t override_expiry_ms = 1800000;
+    // Supervisor (see RoofSupervisor)
+    uint32_t stale_safety_ms        = 30000;
+    uint32_t boot_grace_ms          = 90000;
+    uint32_t supervisor_backoff_ms  = 60000;
+    uint32_t supervisor_max_attempts = 3;
     bool     button_open_enabled  = false;
     bool     button_close_enabled = false;
     bool     button_stop_enabled  = false;

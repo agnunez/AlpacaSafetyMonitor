@@ -3,6 +3,13 @@
 #include <ArduinoJson.h>
 #include <esp_wifi.h>
 
+// Non-blocking WiFi state machine.
+//   begin()  : load networks, start first WiFi.begin(), return immediately.
+//   loop()   : CONNECTING (poll, per-network timeout) -> CONNECTED
+//              CONNECTED lost -> DISCONNECTED (backoff 5 s .. 60 s) -> CONNECTING
+//              first full pass failed at boot -> AP_MODE (setup AP, STA retried every 5 min)
+// No delay() and no wait loops anywhere in these paths.
+
 WiFiManagerCustom::WiFiManagerCustom(SettingsManager& settings)
     : _settings(settings)
     , _state(WiFiState::DISCONNECTED)
@@ -17,6 +24,19 @@ WiFiManagerCustom::WiFiManagerCustom(SettingsManager& settings)
 {
     memset(_pendingSsid, 0, sizeof(_pendingSsid));
     memset(_pendingPassword, 0, sizeof(_pendingPassword));
+    memset(_hostnameClean, 0, sizeof(_hostnameClean));
+}
+
+// DNS host names may not contain '_' -- sanitize for WiFi.setHostname()/mDNS
+// (the stored setting value is untouched; the AP SSID keeps the raw value).
+void WiFiManagerCustom::_applyHostname()
+{
+    strlcpy(_hostnameClean, _settings.hardware().hostname, sizeof(_hostnameClean));
+    for (char* p = _hostnameClean; *p; ++p) {
+        if (*p == '_') *p = '-';
+    }
+    if (_hostnameClean[0] == '\0') strlcpy(_hostnameClean, "alpaca-esp32", sizeof(_hostnameClean));
+    WiFi.setHostname(_hostnameClean);
 }
 
 void WiFiManagerCustom::begin()
@@ -35,54 +55,116 @@ void WiFiManagerCustom::begin()
     _settings.loadWiFiCredentials(_creds, _credCount);
     _sortCredentialsByPriority();
 
+    WiFi.persistent(false);          // do not rewrite flash on every WiFi.begin()
+    _applyHostname();                // must precede WiFi.mode()
+
     if (_credCount == 0) {
         Serial.println(F("# WiFiManager: No stored credentials, starting AP mode"));
         startCaptivePortal();
         return;
     }
 
-    // Attempt to connect to each network in priority order
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(false);   // we handle reconnect ourselves
-    _state = WiFiState::CONNECTING;
+    WiFi.setAutoReconnect(false);    // we handle reconnect ourselves
+    _bootPass = true;
+    _backoffMs = WIFI_BACKOFF_MIN_MS;
+    _startAttempt(0);                // returns immediately; loop() polls the result
+}
 
-    for (uint8_t i = 0; i < _credCount; i++) {
-        Serial.printf("# WiFiManager: Trying network '%s' (priority %d)\n",
-                      _creds[i].ssid, _creds[i].priority);
+// Start (non-blocking) connection attempt to stored network idx.
+void WiFiManagerCustom::_startAttempt(uint8_t idx)
+{
+    if (idx >= _credCount) return;
+    _connIdx = idx;
+    _attemptStart = millis();
+    _state = (_state == WiFiState::AP_MODE) ? WiFiState::AP_MODE : WiFiState::CONNECTING;
+    _staAttempt = true;
 
-        for (int attempt = 0; attempt < 2; attempt++) {
-            if (_connectToNetwork(_creds[i].ssid, _creds[i].password)) {
-                _state = WiFiState::CONNECTED;
-                Serial.printf("# WiFiManager: Connected to '%s', IP: %s\n",
-                              _creds[i].ssid,
-                              WiFi.localIP().toString().c_str());
-                _setupMdns();
-                _updateLed();
-                return;
-            }
-            Serial.printf("# WiFiManager: Attempt %d failed for '%s'\n",
-                          attempt + 1, _creds[i].ssid);
-        }
+    Serial.printf("# WiFiManager: Trying network '%s' (priority %d)\n",
+                  _creds[idx].ssid, _creds[idx].priority);
+    WiFi.disconnect(false);          // drop any half-open attempt (keeps config, no delay)
+    WiFi.begin(_creds[idx].ssid, _creds[idx].password);
+}
+
+void WiFiManagerCustom::_onConnected()
+{
+    _staAttempt = false;
+    _singleTarget = false;
+    _bootPass = false;
+    _backoffMs = WIFI_BACKOFF_MIN_MS;
+    Serial.printf("# WiFiManager: Connected to '%s', IP: %s\n",
+                  WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    _setupMdns();
+
+    if (_apRunning) {
+        // Came from AP fallback: keep AP for a grace period, then shut it down if idle
+        _apStopAt = millis() + WIFI_AP_SHUTDOWN_MS;
+    }
+    _state = WiFiState::CONNECTED;
+    _updateLed();
+}
+
+// An attempt timed out: advance to the next network or finish the pass.
+void WiFiManagerCustom::_attemptTimedOut()
+{
+    Serial.printf("# WiFiManager: Timeout connecting to '%s' (status=%d)\n",
+                  (_connIdx < _credCount) ? _creds[_connIdx].ssid : "?", (int)WiFi.status());
+
+    if (!_singleTarget && (uint8_t)(_connIdx + 1) < _credCount) {
+        _startAttempt(_connIdx + 1);
+        return;
     }
 
-    // All networks failed, fall back to AP mode
-    Serial.println(F("# WiFiManager: All networks failed, starting AP mode"));
-    startCaptivePortal();
+    // Pass finished without success
+    _staAttempt = false;
+    WiFi.disconnect(false);          // stop STA scanning (it disturbs the AP channel)
+    unsigned long now = millis();
+
+    if (_apRunning) {
+        // AP fallback: back to plain AP, retry stored networks later
+        _state = WiFiState::AP_MODE;
+        _apRetryAt = now + WIFI_AP_RETRY_MS;
+        _singleTarget = false;
+        return;
+    }
+
+    if (_bootPass) {
+        _bootPass = false;
+        Serial.println(F("# WiFiManager: All networks failed, starting AP mode"));
+        startCaptivePortal();
+        return;
+    }
+
+    _state = WiFiState::DISCONNECTED;
+    _nextRetryAt = now + _backoffMs;
+    _backoffMs = (_backoffMs * 2 > WIFI_BACKOFF_MAX_MS) ? WIFI_BACKOFF_MAX_MS : _backoffMs * 2;
+}
+
+void WiFiManagerCustom::_stopAp()
+{
+    _dnsServer.stop();
+    WiFi.softAPdisconnect(true);
+    _apRunning = false;
+    _apForced = false;
+    Serial.println(F("# WiFiManager: setup AP shut down"));
 }
 
 void WiFiManagerCustom::loop()
 {
+    unsigned long now = millis();
+
     // --- Boot button long-press detection (GPIO 0) ---
     bool buttonPressed = (digitalRead(WIFI_BOOT_BUTTON_PIN) == LOW);
 
     if (buttonPressed && !_buttonWasPressed) {
-        _buttonPressStart = millis();
+        _buttonPressStart = now;
         _buttonWasPressed = true;
     } else if (buttonPressed && _buttonWasPressed) {
-        if ((millis() - _buttonPressStart) >= WIFI_LONG_PRESS_MS) {
-            if (_state != WiFiState::AP_MODE) {
+        if ((now - _buttonPressStart) >= WIFI_LONG_PRESS_MS) {
+            if (_state != WiFiState::AP_MODE || !_apForced) {
                 Serial.println(F("# WiFiManager: Boot button long press - starting AP mode"));
                 startCaptivePortal();
+                _apForced = true;    // stay in AP mode until reboot / new connect
             }
             _buttonWasPressed = false;
         }
@@ -91,7 +173,7 @@ void WiFiManagerCustom::loop()
     }
 
     // --- Deferred WiFi connect (set by POST /api/wifi/connect) ---
-    if (_pendingConnect && millis() - _pendingConnectTime >= 1500) {
+    if (_pendingConnect && now - _pendingConnectTime >= 1500) {
         _pendingConnect = false;
 
         Serial.printf("# WiFiManager: Deferred connect to '%s' (pass len=%d)\n",
@@ -99,49 +181,81 @@ void WiFiManagerCustom::loop()
 
         // Save credentials FIRST so they persist even if connect fails
         _addCredential(_pendingSsid, _pendingPassword);
+        _sortCredentialsByPriority();
 
-        if (_connectToNetwork(_pendingSsid, _pendingPassword)) {
-            _state = WiFiState::CONNECTED;
-            Serial.printf("# WiFiManager: Connected to '%s', IP: %s\n",
-                          _pendingSsid, WiFi.localIP().toString().c_str());
-            _dnsServer.stop();
-            _setupMdns();
-        } else {
-            Serial.printf("# WiFiManager: Failed to connect to '%s'\n", _pendingSsid);
-            // Restart AP so user can retry
-            _state = WiFiState::AP_MODE;
-            WiFi.mode(WIFI_AP_STA);
-            WiFi.softAP(_settings.hardware().hostname);
-            _dnsServer.start(53, "*", IPAddress(192, 168, 4, 1));
+        for (uint8_t i = 0; i < _credCount; i++) {
+            if (strcmp(_creds[i].ssid, _pendingSsid) == 0) {
+                _singleTarget = true;     // only this network; failure returns to AP mode
+                _apForced = false;        // user asked to connect: allow AP to shut down on success
+                if (!_apRunning) WiFi.mode(WIFI_STA);
+                else             WiFi.mode(WIFI_AP_STA);
+                _startAttempt(i);
+                break;
+            }
         }
     }
 
-    // --- DNS handling in AP mode ---
-    if (_state == WiFiState::AP_MODE) {
+    // --- DNS handling while the setup AP is running ---
+    if (_apRunning) {
         _dnsServer.processNextRequest();
     }
 
-    // --- Reconnect if disconnected (not in AP mode) ---
-    if (_state == WiFiState::CONNECTED && WiFi.status() != WL_CONNECTED) {
-        _state = WiFiState::DISCONNECTED;
-        Serial.println(F("# WiFiManager: Connection lost"));
-    }
+    switch (_state) {
+        case WiFiState::CONNECTING:
+            if (WiFi.status() == WL_CONNECTED) {
+                _onConnected();
+            } else if (now - _attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
+                _attemptTimedOut();
+            }
+            break;
 
-    if (_state == WiFiState::DISCONNECTED) {
-        unsigned long now = millis();
-        if (now - _lastReconnectAttempt > WIFI_CONNECT_TIMEOUT_MS) {
-            _lastReconnectAttempt = now;
-            Serial.println(F("# WiFiManager: Attempting reconnect..."));
-
-            for (uint8_t i = 0; i < _credCount; i++) {
-                if (_connectToNetwork(_creds[i].ssid, _creds[i].password)) {
-                    _state = WiFiState::CONNECTED;
-                    Serial.printf("# WiFiManager: Reconnected to '%s'\n", _creds[i].ssid);
-                    _setupMdns();
-                    break;
+        case WiFiState::CONNECTED:
+            if (WiFi.status() != WL_CONNECTED) {
+                Serial.println(F("# WiFiManager: Connection lost"));
+                _state = WiFiState::DISCONNECTED;
+                _backoffMs = WIFI_BACKOFF_MIN_MS;
+                _nextRetryAt = now + _backoffMs;
+            } else if (_apRunning && !_apForced && (long)(now - _apStopAt) >= 0) {
+                if (WiFi.softAPgetStationNum() == 0) {
+                    _stopAp();
+                } else {
+                    _apStopAt = now + WIFI_AP_SHUTDOWN_MS;   // client still using the AP
                 }
             }
-        }
+            break;
+
+        case WiFiState::DISCONNECTED:
+            if (_credCount > 0 && (long)(now - _nextRetryAt) >= 0) {
+                Serial.println(F("# WiFiManager: Attempting reconnect..."));
+                _singleTarget = false;
+                _startAttempt(0);
+            }
+            break;
+
+        case WiFiState::AP_MODE:
+            if (_staAttempt) {
+                if (WiFi.status() == WL_CONNECTED) {
+                    _onConnected();
+                } else if (!_singleTarget && WiFi.softAPgetStationNum() > 0) {
+                    // A client joined the AP: abort background STA attempt
+                    _staAttempt = false;
+                    WiFi.disconnect(false);
+                    _apRetryAt = now + WIFI_AP_POSTPONE_MS;
+                } else if (now - _attemptStart > WIFI_CONNECT_TIMEOUT_MS) {
+                    _attemptTimedOut();
+                }
+            } else if (WiFi.status() == WL_CONNECTED) {
+                // Forced AP while STA stays up (button long-press): keep reporting AP mode
+            } else if (!_apForced && _credCount > 0 && (long)(now - _apRetryAt) >= 0) {
+                if (WiFi.softAPgetStationNum() > 0) {
+                    _apRetryAt = now + WIFI_AP_POSTPONE_MS;   // do not disturb a configuring user
+                } else {
+                    Serial.println(F("# WiFiManager: AP mode - retrying stored networks"));
+                    _singleTarget = false;
+                    _startAttempt(0);
+                }
+            }
+            break;
     }
 
     // --- LED update ---
@@ -152,22 +266,35 @@ void WiFiManagerCustom::startCaptivePortal()
 {
     WiFi.mode(WIFI_AP_STA);
     WiFi.setAutoReconnect(false);
-    WiFi.softAP(_settings.hardware().hostname);
+    if (strlen(WIFI_AP_PASSWORD) >= 8) {
+        WiFi.softAP(_settings.hardware().hostname, WIFI_AP_PASSWORD);
+    } else {
+        WiFi.softAP(_settings.hardware().hostname);
+    }
     Serial.printf("# WiFiManager: AP started, SSID: '%s', IP: 192.168.4.1\n",
                   _settings.hardware().hostname);
 
     _dnsServer.start(53, "*", IPAddress(192, 168, 4, 1));
 
+    _apRunning = true;
+    _staAttempt = false;
+    _singleTarget = false;
+    _apRetryAt = millis() + WIFI_AP_RETRY_MS;
     _state = WiFiState::AP_MODE;
     _updateLed();
 }
 
 void WiFiManagerCustom::stopCaptivePortal()
 {
-    _dnsServer.stop();
-    WiFi.softAPdisconnect(true);
+    _stopAp();
     WiFi.mode(WIFI_STA);
-    _state = WiFiState::DISCONNECTED;
+    if (WiFi.status() == WL_CONNECTED) {
+        _state = WiFiState::CONNECTED;
+    } else {
+        _state = WiFiState::DISCONNECTED;
+        _backoffMs = WIFI_BACKOFF_MIN_MS;
+        _nextRetryAt = millis();
+    }
     Serial.println(F("# WiFiManager: Captive portal stopped"));
 }
 
@@ -387,55 +514,6 @@ IPAddress WiFiManagerCustom::getIP() const
     return WiFi.localIP();
 }
 
-bool WiFiManagerCustom::_connectToNetwork(const char* ssid, const char* password)
-{
-    _state = WiFiState::CONNECTING;
-
-    Serial.printf("# WiFiManager: Connecting to '%s' (pass len=%d)\n",
-                  ssid, (int)strlen(password));
-
-    // If already connected to this SSID, skip the disconnect/reconnect dance
-    if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == ssid) {
-        Serial.printf("# WiFiManager: Already connected to '%s'\n", ssid);
-        return true;
-    }
-
-    // Full STA disconnect and clear at the ESP-IDF level
-    WiFi.disconnect(true);  // true = erase STA config from ESP-IDF
-    delay(100);
-
-    // Set the right mode: AP_STA if AP is running, STA otherwise
-    wifi_mode_t currentMode;
-    esp_wifi_get_mode(&currentMode);
-    if (currentMode == WIFI_MODE_AP || currentMode == WIFI_MODE_APSTA) {
-        WiFi.mode(WIFI_AP_STA);
-    } else {
-        WiFi.mode(WIFI_STA);
-    }
-    delay(100);
-
-    // Start the connection
-    WiFi.begin(ssid, password);
-
-    unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED) {
-        if (millis() - start > WIFI_CONNECT_TIMEOUT_MS) {
-            wl_status_t st = WiFi.status();
-            Serial.printf("# WiFiManager: Timeout connecting to '%s' (status=%d)\n",
-                          ssid, (int)st);
-            WiFi.disconnect(false);
-            return false;
-        }
-        delay(250);
-        // Print a dot every second for progress
-        if (((millis() - start) % 1000) < 250) {
-            Serial.print(".");
-        }
-    }
-    Serial.println();
-    return true;
-}
-
 void WiFiManagerCustom::_addCredential(const char* ssid, const char* password)
 {
     // Check if SSID already exists, update password if so
@@ -520,9 +598,8 @@ void WiFiManagerCustom::_updateLed()
 void WiFiManagerCustom::_setupMdns()
 {
     MDNS.end();
-    if (MDNS.begin(_settings.hardware().hostname)) {
-        Serial.printf("# WiFiManager: mDNS started as '%s.local'\n",
-                      _settings.hardware().hostname);
+    if (MDNS.begin(_hostnameClean)) {
+        Serial.printf("# WiFiManager: mDNS started as '%s.local'\n", _hostnameClean);
     } else {
         Serial.println(F("# WiFiManager: mDNS start failed"));
     }

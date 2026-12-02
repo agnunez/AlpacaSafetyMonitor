@@ -58,6 +58,11 @@ struct DomeConfig {
     uint32_t min_travel_ms;
     uint32_t endstop_release_ms;
     uint32_t override_expiry_s;
+    // Supervisor
+    uint32_t stale_safety_ms;
+    uint32_t boot_grace_ms;
+    uint32_t supervisor_backoff_ms;
+    uint32_t supervisor_max_attempts;
     // Persistent state
     uint8_t last_state;             // ShutterStatus enum value (boot hint, logging only)
     char    unique_id[33];          // 32-hex char UUID, generated on first boot

@@ -453,6 +453,10 @@ var AlpacaApp = (function () {
             $("#dome-mintravel").val(d.min_travel_ms);
             $("#dome-estrel").val(d.endstop_release_ms);
             $("#dome-ovr-exp").val(d.override_expiry_s);
+            $("#dome-stale").val(d.stale_safety_ms);
+            $("#dome-grace").val(d.boot_grace_ms);
+            $("#dome-supbo").val(d.supervisor_backoff_ms);
+            $("#dome-supmax").val(d.supervisor_max_attempts);
             $("#dome-override").prop("checked", !!d.safety_override);
             domeSections();
             updateDomeStatus(d);
@@ -470,6 +474,11 @@ var AlpacaApp = (function () {
         $("#dome-drvname").text(d.driver_name || "");
         var faults = ["none", "overcurrent", "sense saturated", "unconfigured"];
         $("#dome-fault").text(faults[d.driver_fault] || "");
+        $("#dome-cause").text(d.error_cause || "");
+        $("#dome-effsafe").text(d.effective_safety || "");
+        $("#dome-safeage").text((typeof d.safety_age_ms === "number") ? d.safety_age_ms : "");
+        $("#dome-alarm").text(d.alarm_reason || "");
+        $("#dome-alarm-row").toggle(!!d.alarm);
         $("#dome-eo").html(badge(!!d.endstop_open, d.endstop_open ? "TRIGGERED" : "open"));
         $("#dome-ec").html(badge(!!d.endstop_closed, d.endstop_closed ? "TRIGGERED" : "open"));
     }
@@ -513,6 +522,10 @@ var AlpacaApp = (function () {
             min_travel_ms: iv("#dome-mintravel"),
             endstop_release_ms: iv("#dome-estrel"),
             override_expiry_s: iv("#dome-ovr-exp"),
+            stale_safety_ms: iv("#dome-stale"),
+            boot_grace_ms: iv("#dome-grace"),
+            supervisor_backoff_ms: iv("#dome-supbo"),
+            supervisor_max_attempts: iv("#dome-supmax"),
             safety_override: $("#dome-override").is(":checked")
         };
         // Drop NaN fields (empty inputs) so the device keeps its current value

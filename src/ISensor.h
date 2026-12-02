@@ -9,13 +9,6 @@ enum class SensorHealth : uint8_t {
     FAILED   = 2    // 5+ consecutive failures
 };
 
-// A single sensor reading snapshot
-struct SensorReading {
-    float         value;
-    bool          valid;
-    unsigned long timestamp;   // millis() when read
-};
-
 // Abstract sensor interface -- all hardware sensors implement this
 class ISensor {
 public:
@@ -39,6 +32,12 @@ public:
     // Attempt to re-initialize the sensor after failure.
     // Returns true if reconnect succeeded.
     virtual bool tryReconnect() = 0;
+
+    // millis() of the last successful read (0 if none yet)
+    virtual uint32_t lastSuccessMs() const = 0;
+
+    // True once at least one successful, range-checked read has happened
+    virtual bool hasValidData() const = 0;
 
     // Serialize sensor state into a JSON object for web UI / MQTT
     virtual void toJson(JsonObject& obj) const = 0;

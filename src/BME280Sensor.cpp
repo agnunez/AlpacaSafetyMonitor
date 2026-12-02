@@ -1,4 +1,5 @@
 #include "BME280Sensor.h"
+#include "SafetyCore.h"
 
 BME280Sensor::BME280Sensor(TwoWire& wire, uint8_t address)
     : _wire(wire)
@@ -8,6 +9,8 @@ BME280Sensor::BME280Sensor(TwoWire& wire, uint8_t address)
 
 bool BME280Sensor::begin()
 {
+    // Adafruit begin() frees its previous I2C device before re-creating it, so
+    // re-calling it on reconnect on the same instance does not leak.
     _initialized = _bme.begin(_address, &_wire);
     if (_initialized) {
         _consecutiveFailures = 0;
@@ -40,12 +43,23 @@ bool BME280Sensor::read()
         return false;
     }
 
+    // Range check -- a floating/garbled bus can return plausible-looking garbage
+    if (t < T_MIN_C || t > T_MAX_C || h < RH_MIN || h > RH_MAX ||
+        p < P_MIN_HPA || p > P_MAX_HPA) {
+        _failedReads++;
+        _consecutiveFailures++;
+        Serial.printf("# BME280: reading out of range (T=%.1f RH=%.1f P=%.1f)\n", t, h, p);
+        return false;
+    }
+
     _temperature = t;
     _humidity    = h;
     _pressure    = p;
-    _dewpoint    = _temperature - (100.0f - _humidity) / 5.0f;
+    _dewpoint    = safetycore::dewPoint(_temperature, _humidity);   // Magnus; NaN if undefined
 
     _consecutiveFailures = 0;
+    _hasData = true;
+    _lastSuccessMs = (uint32_t)millis();
     return true;
 }
 

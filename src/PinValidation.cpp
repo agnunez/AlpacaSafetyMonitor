@@ -113,6 +113,12 @@ bool validateDomeConfig(const DomeConfig& dm, const HardwareConfig& hw, char* er
     if (dm.min_travel_ms >= dm.move_timeout_ms)     return fail(err, errSize, "%s", "min_travel_ms must be below move_timeout_ms");
     if (!inRange(dm.endstop_release_ms, 500, 300000)) return fail(err, errSize, "%s", "endstop_release_ms must be 500..300000");
     if (!inRange(dm.override_expiry_s, 60, 86400))  return fail(err, errSize, "%s", "override_expiry_s must be 60..86400");
+    if (!inRange(dm.stale_safety_ms, 5000, 600000)) return fail(err, errSize, "%s", "stale_safety_ms must be 5000..600000");
+    if (dm.stale_safety_ms < 2UL * hw.measure_interval_ms)
+        return fail(err, errSize, "%s", "stale_safety_ms must be at least 2x measure_interval_ms");
+    if (!inRange(dm.boot_grace_ms, 0, 600000))      return fail(err, errSize, "%s", "boot_grace_ms must be 0..600000");
+    if (!inRange(dm.supervisor_backoff_ms, 1000, 3600000)) return fail(err, errSize, "%s", "supervisor_backoff_ms must be 1000..3600000");
+    if (!inRange(dm.supervisor_max_attempts, 1, 10)) return fail(err, errSize, "%s", "supervisor_max_attempts must be 1..10");
 
     // H-bridge parameters
     if (!inRange(dm.hb_max_duty_pct, 10, 100))      return fail(err, errSize, "%s", "hb_max_duty_pct must be 10..100");

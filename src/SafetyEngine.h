@@ -5,6 +5,7 @@
 #include "CircularBuffer.h"
 #include "SensorManager.h"
 #include "SettingsManager.h"
+#include "SafetyCore.h"
 
 // Metric indices for the _metricSafe array
 enum MetricIndex : uint8_t {
@@ -67,6 +68,14 @@ public:
     // Weighted aggregation score (0.0 .. 1.0)
     float aggregateScore() const { return _aggregateScore; }
 
+    // True when the metric has fresh, valid sensor data (not failed, not stale)
+    bool metricValid(MetricIndex idx) const { return _metricValid[idx]; }
+
+    // Tunables not (yet) in SettingsManager -- candidates for configuration
+    static constexpr float         kTrendThresholdCPerMin = 1.0f;     // sky rise, degC per minute
+    static constexpr unsigned long kStaleMinMs            = 60000UL;  // stale after max(this, 3x interval)
+    static constexpr unsigned long kStaleIntervalFactor   = 3;
+
     // Convert state enum to string
     static const char* stateToString(SafetyState s);
 
@@ -82,7 +91,13 @@ private:
     std::atomic<uint32_t> _snapUpdatedMs{0};
 
     // Per-metric hysteresis state -- true = currently considered safe
-    bool _metricSafe[METRIC_COUNT] = { false, false, false, false };
+    bool  _metricSafe[METRIC_COUNT]    = { false, false, false, false };
+    bool  _metricValid[METRIC_COUNT]   = { false, false, false, false };
+    bool  _metricSwapped[METRIC_COUNT] = { false, false, false, false };
+    float _metricValue[METRIC_COUNT]   = { NAN, NAN, NAN, NAN };
+    bool  _aggregateSafe = false;
+    bool  _anyValid = false;
+    bool  _vetoTripped = false;
 
     // Weighted aggregation result
     float _aggregateScore = 0.0f;
@@ -92,6 +107,7 @@ private:
     float _timeToCloseS = 0.0f;  // SAFE -> UNSAFE countdown
 
     // Trend analysis circular buffers -- 12 samples spanning trend_window_s
+    CircularBuffer<uint32_t, 12> _timeHistory;   // millis() of each sample
     CircularBuffer<float, 12> _tempHistory;
     CircularBuffer<float, 12> _humidHistory;
     CircularBuffer<float, 12> _skyHistory;
@@ -99,14 +115,16 @@ private:
     unsigned long _trendSampleAccumMs = 0;  // ms accumulator for trend sampling
     float _trendSampleIntervalS = 0.0f;    // computed from trend_window_s / 12
 
-    float _tempRate  = 0.0f;  // deg C / min
-    float _humidRate = 0.0f;  // % RH  / min
-    float _skyRate   = 0.0f;  // deg C / min
+    // Rates are NaN while there is not enough data ("no trend verdict")
+    float _tempRate  = NAN;  // deg C / min
+    float _humidRate = NAN;  // % RH  / min
+    float _skyRate   = NAN;  // deg C / min
 
     // Internal helpers
     void _evaluateMetrics();
     void _computeAggregate();
     void _updateTrends(unsigned long deltaMs);
-    float _computeRate(const CircularBuffer<float, 12>& buf, float windowS) const;
+    float _computeRate(const CircularBuffer<float, 12>& buf) const;
+    bool _sensorUsable(ISensor* s) const;
     bool _trendForceUnsafe() const;
 };
