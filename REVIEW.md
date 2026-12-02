@@ -106,7 +106,7 @@ Items marked ✔ were confirmed by hand in the source. The rest come from a full
   - §8/§13.2 omit the Dome device. §9.3 documents unpublished `health` topics and omits `dome/state`.
   - §5.2 promises a captive portal pop-up that won't happen.
   - **Correct:** flash addresses, partition table, I2C 22/21, LED 23, AP SSID.
-- **Git:** the index tracks `src/config.h` but the file and all includes are `Config.h`. Builds on a case-sensitive file system fail, and the committed content is the old pre-dome version (`git -c core.ignorecase=false diff HEAD`).
+- **Git:** the index tracks `src/config.h` but the file and all includes are `Config.h`. Builds on a case-sensitive file system fail. The committed content is the same apart from line endings. **Fixed in b0bcc22.**
 - **`.gitignore`:**
   - ignores itself;
   - lists libraries that don't exist;
