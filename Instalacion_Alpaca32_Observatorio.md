@@ -778,7 +778,8 @@ Muestra el resultado de la evaluacion de seguridad:
 
 | Campo | Descripcion |
 | ----- | ----------- |
-| Safe | Badge SAFE (verde) o UNSAFE (rojo) |
+| Effective safety | Badge SAFE / UNSAFE / UNKNOWN: la **seguridad efectiva**, el mismo valor que devuelve `IsSafe` de Alpaca y que publica MQTT (seccion 7.9) |
+| Verdict | Veredicto del motor de seguridad (SAFE o UNSAFE, durante el periodo de gracia de *Delay to Close* sigue siendo SAFE) |
 | State | Estado actual de la maquina: SAFE, UNSAFE, TRANSITIONING_TO_SAFE, TRANSITIONING_TO_UNSAFE |
 | Metricas individuales | Estado seguro/inseguro y valor de cada metrica (temperature, sky_temp, humidity, dew_margin) |
 
@@ -858,6 +859,7 @@ Configura el hostname, el bus I2C, los sensores opcionales y los secretos de acc
 | I2C SCL Pin | hw-scl | 21 | GPIO de reloj I2C (0-33, no 6-11) |
 | BME280 Address (hex) | hw-bme-addr | 0x76 | Direccion I2C del BME280 (0x08-0x77) |
 | MLX90614 Address (hex) | hw-mlx-addr | 0x5A | Direccion I2C del MLX90614 (0x08-0x77, distinta de la del BME280) |
+| NTP server | hw-ntp | `pool.ntp.org` | Servidor de hora (nombre de host o IP, letras, cifras, `-` y `.`, maximo 63; **vacio = NTP desactivado**). Se aplica sin reiniciar y se configura una vez en cada conexion WiFi. Con la hora puesta, `devicestate` de Alpaca incluye `TimeStamp` y `GET /api/hardware` devuelve `time_synced: true`. Hace falta salida a Internet (si el observatorio no la tiene, indique un servidor local o deje el campo vacio) |
 | TSL2591 SQM sensor (0x29) | hw-tsl-enabled | Desmarcada | Activa el sensor opcional de brillo/calidad del cielo. **Requiere reinicio** |
 | WiFi LED Pin | hw-led | 23 | GPIO del LED indicador WiFi. Use -1 para desactivar |
 | Measure Interval (ms) | hw-interval | 5000 | Intervalo de lectura de sensores. Rango 3000-3600000 ms. Debe cumplirse ademas que "Safety verdict stale after" (pestana Dome) sea al menos el doble |
@@ -940,8 +942,8 @@ La diferencia entre Arm y Disarm es la **histeresis**: evita que el sistema osci
 
 | Campo | ID | Valor por defecto | Rango | Descripcion |
 | ----- | -- | ----------------- | ----- | ----------- |
-| Delay to Open (s) | sf-delay-open | 1200 (20 min) | 0-86400 | Tiempo que las condiciones deben permanecer seguras antes de declarar SAFE (apertura permitida) |
-| Delay to Close (s) | sf-delay-close | 120 (2 min) | 0-86400 | Tiempo antes de declarar UNSAFE tras detectar condiciones inseguras |
+| Delay to Open (s) | sf-delay-open | 1200 (20 min) | 0-86400 | Tiempo que las condiciones deben permanecer seguras antes de declarar SAFE (apertura permitida). No se aplica a la primera evaluacion tras un arranque (ver 7.1) |
+| Delay to Close (s) | sf-delay-close | 120 (2 min) | 0-86400 | **Periodo de gracia**: tras detectar condiciones inseguras (con datos validos) `IsSafe` sigue siendo true durante este tiempo; si las condiciones se recuperan antes no pasa nada, y si persisten se declara UNSAFE y se cierra. **0 = inmediato**. Si la causa es la **falta de datos** (una metrica con veto sin dato valido: sensor fallido, caducado o ausente, o todos los sensores fallidos) no hay gracia: UNSAFE de inmediato |
 | Trend Window (s) | sf-trend-window | 300 (5 min) | 60-3600 | Ventana de tiempo para el analisis de tendencias (12 muestras) |
 | Humidity trend threshold (%RH/min) | sf-trend-thresh | 5.0 | > 0 | Subida de humedad por minuto que fuerza estado inseguro |
 | Sky temperature trend threshold (C/min) | sf-sky-trend | 1.0 | > 0 | Subida de la temperatura del cielo por minuto que fuerza estado inseguro |
@@ -973,7 +975,9 @@ Un recuadro (se actualiza cada 5 s mientras la pestana esta abierta) muestra:
 | Effective safety (age) | Seguridad efectiva usada por el techo (safe / unsafe / unknown) y la antiguedad del veredicto en ms |
 | ALARM | Aparece en rojo si el supervisor ha levantado una alarma (ver 7.9) |
 
-Botones **Open**, **Close** y **Abort**: envian las ordenes `openshutter`, `closeshutter` y `abortslew` a la API Alpaca del Dome. Si ningun cliente ha "conectado" el dispositivo Dome, Alpaca contesta "Device is not connected" (ver 8.2). **Open** respeta la seguridad: se rechaza si las condiciones no son seguras salvo anulacion activa. **Abort** no es posible con el kit de puerta (ver 7.10).
+Botones **Open**, **Close** y **Abort**: usan las rutas REST `POST /api/dome/open`, `/close` y `/abort` (requieren la clave de API si esta configurada; no dependen de que un cliente Alpaca haya "conectado" el Dome). Pasan por la misma comprobacion previa y la misma cola de ordenes que las ordenes Alpaca, y la alerta muestra el resultado (`accepted`, `noop`, `blocked_by_safety`, `busy`, `faulted`, ...). **Open** respeta la seguridad: se rechaza si las condiciones no son seguras salvo anulacion activa. **Abort** no es posible con el kit de puerta (ver 7.10).
+
+El boton **Clear error** aparece solo con el techo en estado **Error** (`POST /api/dome/clear_error`): vuelve a deducir la posicion de los finales de carrera (Open / Closed) y borra el fallo del driver y la alarma. **Nunca mueve el techo**. Si las condiciones son inseguras, el supervisor puede cerrar despues un techo que quede Open. Antes solo una orden Close aceptada salia del estado Error.
 
 #### Driver
 
@@ -1011,7 +1015,7 @@ Al superar el umbral el motor se detiene y el techo pasa a Error con fallo "over
 | Campo | Defecto | Descripcion |
 | ----- | ------- | ----------- |
 | Endstop Open Pin / Endstop Close Pin | 32 / 33 | Entradas de los finales de carrera |
-| Endstop Active Low | Desmarcada (false) | **Desmarcada (valor de fabrica): nivel ALTO = limite alcanzado**, que es el comportamiento del montaje NC con pull-up de 3.10 (microinterruptor NC a GND: se abre en el limite; cable roto = "alcanzado" = seguro). **Marcada: nivel BAJO = limite alcanzado**, solo para microinterruptores NO a GND. *(La etiqueta de la interfaz dice "Switch closes to GND (NC)"; para el cableado NC recomendado deje la casilla desmarcada y verifique el resultado en el recuadro de estado.)* |
+| Endstop Active Low | Desmarcada (false) | **Desmarcada (valor de fabrica): nivel ALTO = limite alcanzado**, que es el comportamiento del montaje NC con pull-up de 3.10 (microinterruptor NC a GND: se abre en el limite; cable roto = "alcanzado" = seguro). **Marcada: nivel BAJO = limite alcanzado**, solo para microinterruptores NO a GND. *(La etiqueta de la interfaz es "Endstop input active LOW (tick only for NO switches to GND; leave unticked for the recommended NC wiring: HIGH = limit reached)". Verifique el resultado en el recuadro de estado.)* |
 
 #### Local buttons (-1 = disabled)
 
@@ -1110,13 +1114,15 @@ El motor de seguridad utiliza una maquina de 4 estados:
 | Estado | Nombre completo | Significado | IsSafe |
 | ------ | --------------- | ----------- | ------ |
 | **SAFE** | Seguro | Las condiciones son buenas y llevan estables el tiempo configurado | true |
-| **TRANSITIONING_TO_UNSAFE** | Transicionando a inseguro | Las condiciones empeoraron. Cuenta atras de *Delay to Close* | **false** |
+| **TRANSITIONING_TO_UNSAFE** | Transicionando a inseguro | Las condiciones empeoraron. Cuenta atras de *Delay to Close* (periodo de gracia) | **true** (salvo falta de datos) |
 | **UNSAFE** | Inseguro | Las condiciones son malas | false |
 | **TRANSITIONING_TO_SAFE** | Transicionando a seguro | Las condiciones mejoraron. Cuenta atras de *Delay to Open* | false |
 
-> **Importante**: `IsSafe` solo es *true* en el estado SAFE. En cuanto una condicion insegura inicia la transicion a UNSAFE, `IsSafe` pasa a *false* y el supervisor del techo ordena cerrar (seccion 7.9); no espera a que termine la cuenta atras de *Delay to Close*. Esa cuenta atras solo decide cuando el estado pasa a UNSAFE; si las condiciones se recuperan antes, el estado vuelve a SAFE.
+> **Importante**: durante *Delay to Close* (por defecto 120 s) el veredicto **sigue siendo SAFE** (`IsSafe = true`): un fallo breve (un pico de humedad, una nube que pasa) no cierra el techo. Si las condiciones se recuperan antes de que acabe la cuenta atras, el estado vuelve a SAFE sin mas; si persisten, pasa a UNSAFE y el supervisor ordena cerrar (seccion 7.9). Con *Delay to Close* = 0 el cambio es inmediato.
+>
+> **Sin datos no hay gracia**: si la transicion la causa una metrica con **veto** que se ha vuelto **invalida** (sensor fallido, datos caducados o ausentes) o fallan todos los sensores, el veredicto pasa a UNSAFE **de inmediato**. Una metrica con veto que tiene dato valido pero inseguro (por ejemplo cielo nublado) si respeta el periodo de gracia. `IsSafe` es false en UNSAFE y en TRANSITIONING_TO_SAFE.
 
-**Al arrancar**, el motor de seguridad comienza en **UNSAFE**: hasta que las condiciones se mantengan seguras durante *Delay to Open* (20 min por defecto) no se declara SAFE y no se permite abrir.
+**Al arrancar**, el motor de seguridad empieza en UNSAFE hasta que hay datos validos. La **primera evaluacion con datos** tras el arranque fija el estado directamente (todas las metricas relevantes seguras = SAFE, si no UNSAFE) **sin esperar *Delay to Open***; los retardos solo se aplican a las transiciones posteriores. Asi un reinicio nocturno (corte de luz, actualizacion, watchdog) no cierra un techo abierto cuando termina la gracia de arranque de 90 s, siempre que las condiciones sigan siendo seguras.
 
 El **techo nunca se abre solo**: la apertura es siempre una orden explicita (software de astronomia por Alpaca, pulsador local o boton de la interfaz) y esta sujeta a `IsSafe`. El firmware solo cierra automaticamente.
 
@@ -1230,8 +1236,8 @@ El resultado es INSEGURO si:
 
 **Tiempos por defecto:**
 
-- SAFE → UNSAFE: 120 segundos (2 minutos) de cuenta atras (`IsSafe` ya es false durante la cuenta)
-- UNSAFE → SAFE: 1200 segundos (20 minutos) de espera antes de permitir abrir
+- SAFE → UNSAFE: 120 segundos (2 minutos) de gracia (`IsSafe` sigue siendo true durante la cuenta, salvo falta de datos: entonces UNSAFE inmediato)
+- UNSAFE → SAFE: 1200 segundos (20 minutos) de espera antes de permitir abrir (no se aplica a la primera evaluacion tras arrancar)
 
 Las transiciones se pueden **abortar**: si durante el conteo las condiciones cambian de vuelta, el estado vuelve al anterior.
 
@@ -1246,12 +1252,12 @@ Las transiciones se pueden **abortar**: si durante el conteo las condiciones cam
 2. **01:30** - Llegan nubes: el cielo sube a -14C (supera disarm -15C)
 
    - La metrica del cielo tiene **veto**: el veredicto pasa a INSEGURO aunque las demas esten seguras
-   - Estado: **TRANSITIONING_TO_UNSAFE**; `IsSafe = false`
-   - El supervisor del techo ve seguridad insegura con el techo abierto y **ordena cerrar** (aviso de la baliza y cierre)
+   - Estado: **TRANSITIONING_TO_UNSAFE**; `IsSafe` sigue siendo true durante los 120 s de gracia (si el cielo se despeja antes, no ocurre nada)
 
 3. **01:32** - Pasan los 120 segundos y las condiciones no mejoran
 
-   - Estado: **UNSAFE**; el techo ya esta cerrado
+   - Estado: **UNSAFE**; `IsSafe = false`
+   - El supervisor del techo ve seguridad insegura con el techo abierto y **ordena cerrar** (aviso de la baliza y cierre)
    - Se publica por MQTT `<prefijo>/state` con `{"isSafe":false,...}` (seccion 9)
 
 4. **02:15** - Las nubes pasan: cielo -20C
@@ -1273,8 +1279,8 @@ El techo lo controla una tarea independiente del ESP32 (nucleo 1, ciclo de 10 ms
 
 | Situacion | Seguridad efectiva |
 | --------- | ------------------ |
-| Veredicto SAFE y tiene menos de *Safety verdict stale after* (**30 s**) | **safe** |
-| Veredicto no SAFE (UNSAFE o transiciones) | unsafe |
+| Veredicto SAFE (tambien durante el periodo de gracia de *Delay to Close*) y con menos de *Safety verdict stale after* (**30 s**) | **safe** |
+| Veredicto no SAFE (UNSAFE o TRANSITIONING_TO_SAFE) | unsafe |
 | Veredicto SAFE pero **mas antiguo de 30 s** (el bucle de medida se ha parado) | unsafe |
 | Aun no hay ningun veredicto, dentro de la **gracia de arranque** (90 s) | unknown (IsSafe = false, pero **no se actua**) |
 | Aun no hay veredicto pasada la gracia de arranque | unsafe |
@@ -1309,7 +1315,7 @@ Con seguridad efectiva *safe*, o con el techo ya **Closed**, se reinician los co
 - Se activa en la pestana Dome, en la pestana Devices (Dome > Configuration) o con la accion Alpaca `SetSafetyOverride` (esta ultima requiere la clave de API)
 - Vive **solo en RAM**: un reinicio la desactiva. Ademas **caduca** sola tras *Safety override expiry* (30 min por defecto)
 
-**Tras un reinicio con el techo abierto:** la posicion se deduce de los finales de carrera (Open/Closed; sin ninguno activo = "position unknown" y error). Como el motor de seguridad arranca en UNSAFE, en cuanto hay un veredicto (o pasada la gracia de arranque) el supervisor considera la seguridad *unsafe* y **cerrara un techo que estuviera abierto**, hasta que las condiciones lleven seguras *Delay to Open* y el software de astronomia lo vuelva a abrir.
+**Tras un reinicio con el techo abierto:** la posicion se deduce de los finales de carrera (Open/Closed; sin ninguno activo = "position unknown" y error). La primera evaluacion con datos validos fija el veredicto directamente, sin esperar *Delay to Open* (seccion 7.1): si las condiciones son seguras, el techo abierto **se queda abierto**; si son inseguras, o no hay datos validos al terminar la gracia de arranque de 90 s (por ejemplo un sensor con veto averiado), el supervisor lo **cierra**.
 
 ### 7.10 Comportamiento del kit de puerta (sin parada intermedia)
 
@@ -1339,7 +1345,7 @@ Por defecto un dispositivo nuevo **no tiene clave de API** (todo esta abierto y 
 
 **Que requiere clave** (cabecera `X-Api-Key: <clave>` o parametro `apikey`):
 
-- Todo lo que **cambia** la configuracion o el dispositivo: `POST /api/hardware`, `/api/safety`, `/api/dome`, `/api/mqtt`; exportar e importar (`/api/settings/export` y `/import`); OTA (`/api/ota/upload`, `/api/ota/fs`); WiFi (`connect`, `ap`, guardar y borrar redes)
+- Todo lo que **cambia** la configuracion o el dispositivo: `POST /api/hardware`, `/api/safety`, `/api/dome`, `/api/mqtt`; las ordenes del techo por REST `POST /api/dome/open`, `/close`, `/abort` y `/clear_error`; exportar e importar (`/api/settings/export` y `/import`); OTA (`/api/ota/upload`, `/api/ota/fs`); WiFi (`connect`, `ap`, guardar y borrar redes)
 - El formulario de configuracion Alpaca: `POST .../jsondata` y `PUT /management/v1/server/save`
 - La accion Alpaca `SetSafetyOverride`
 
@@ -1388,7 +1394,7 @@ Devuelve los tres dispositivos, cada uno con numero 0 y un **UniqueID estable** 
 
 ### 8.3 Miembros comunes
 
-Todos los dispositivos implementan: `connected` (GET/PUT), `connect`, `disconnect`, `connecting`, `description`, `driverinfo`, `driverversion` (la version del firmware, por ejemplo 2.1.0), `interfaceversion`, `name`, `supportedactions`, `action`, `devicestate` (la marca de tiempo solo se incluye si el reloj del ESP32 esta en hora, cosa que por defecto no ocurre) y `commandblind` / `commandbool` / `commandstring`, que devuelven **NotImplemented**.
+Todos los dispositivos implementan: `connected` (GET/PUT), `connect`, `disconnect`, `connecting`, `description`, `driverinfo`, `driverversion` (la version del firmware, por ejemplo 2.1.0), `interfaceversion`, `name`, `supportedactions`, `action`, `devicestate` (la marca de tiempo `TimeStamp` solo se incluye si el reloj del ESP32 esta en hora; se pone en hora por NTP, ver `ntp_server` en la seccion 6.5) y `commandblind` / `commandbool` / `commandstring`, que devuelven **NotImplemented**.
 
 Los errores usan los numeros ASCOM estandar (positivos): 0x400 NotImplemented, 0x401 InvalidValue, 0x402 ValueNotSet, 0x407 NotConnected, 0x40B InvalidOperation, 0x40C ActionNotImplemented. Los miembros desconocidos devuelven HTTP 400.
 
@@ -1422,7 +1428,7 @@ Tipo ASCOM: `dome`, InterfaceVersion **3**. Solo implementa la **cortina (shutte
 | `closeshutter` | Cierra el techo (mismos errores salvo la comprobacion de seguridad) |
 | `abortslew` | Para el movimiento con el **puente H** (el techo pasa a Error "aborted"). Con el **kit de puerta**: error InvalidOperation ("gate driver cannot stop mid-travel") |
 | `azimuth`, `altitude`, `slewtoazimuth`, `slewtoaltitude`, `park`, `setpark`, `findhome`, `synctoazimuth` | **NotImplemented** |
-| `supportedactions` / `action` | Acciones propias: `SetSafetyOverride` (parametro True/False; **requiere clave de API**) y `GetSafetyOverride` |
+| `supportedactions` / `action` | Acciones propias: `SetSafetyOverride` (parametro True/False; **requiere clave de API**), `GetSafetyOverride` y `ClearError` (borra el estado Error: el techo deduce su posicion de los finales de carrera; **no puede mover el motor**, por eso no requiere clave, igual que `openshutter` / `closeshutter` / `abortslew`; devuelve como texto el resultado `accepted`, `noop`, ...) |
 | `devicestate` | ShutterStatus, Slewing, AtHome, AtPark |
 
 ### 8.6 Dispositivo ObservingConditions
@@ -1521,11 +1527,11 @@ Con el topic_prefix por defecto `observatory/safety`:
 | Topic completo | Retenido | Cuando se publica | Contenido |
 | -------------- | -------- | ----------------- | --------- |
 | `observatory/safety/status` | **Si** | `online` al conectar; `offline` lo publica el broker si el dispositivo desaparece (**LWT**, ultima voluntad) | Texto plano `online` / `offline` |
-| `observatory/safety/state` | **Si** | Al cambiar el veredicto del motor de seguridad (SAFE / no SAFE) | `{"isSafe":true,"reason":"All metrics safe"}` o `{"isSafe":false,"reason":"Safety threshold exceeded"}` |
+| `observatory/safety/state` | **Si** | Al cambiar la **seguridad efectiva** (la misma que devuelve `IsSafe` de Alpaca), tambien por el fin de la gracia de arranque o por datos caducados, y de nuevo tras cada reconexion MQTT | `{"isSafe":true,"verdict":"safe","reason":"All metrics safe"}`; `verdict` es `safe`, `unsafe` o `unknown` (gracia de arranque / aun sin veredicto: `isSafe` false) |
 | `observatory/safety/dome/state` | **Si** | En cada cambio de estado del techo y al levantarse o borrarse una alarma | `{"state":1,"name":"Closed","reason":"endstop"}` |
 | `observatory/safety/sensors` | No | Cada `publish_interval_ms` | JSON con la salud y los valores de todos los sensores |
 
-> **Nota (version 2.1.0)**: los topics `sensors/<nombre>/health` de versiones anteriores **ya no se publican**; la salud de cada sensor va dentro del mensaje `sensors`. Los mensajes `state` y `dome/state` solo se publican cuando hay conexion con el broker en el momento del cambio y no se repiten hasta el siguiente cambio; use `status` (retenido) para saber si el dispositivo esta vivo y consulte la API REST (`/api/dome`) si necesita el estado actual del techo.
+> **Nota (version 2.1.0)**: los topics `sensors/<nombre>/health` de versiones anteriores **ya no se publican**; la salud de cada sensor va dentro del mensaje `sensors`. El mensaje `state` se vuelve a publicar al reconectar con el broker; `dome/state` solo se publica cuando hay conexion en el momento del cambio y no se repite hasta el siguiente cambio; use `status` (retenido) para saber si el dispositivo esta vivo y consulte la API REST (`/api/dome`) si necesita el estado actual del techo.
 
 ### 9.4 Formato de los mensajes JSON
 
@@ -1534,11 +1540,12 @@ Con el topic_prefix por defecto `observatory/safety`:
 ```json
 {
     "isSafe": true,
+    "verdict": "safe",
     "reason": "All metrics safe"
 }
 ```
 
-`isSafe` refleja el estado del motor de seguridad (SAFE o no). La seguridad *efectiva* que ve Alpaca anade la comprobacion de datos recientes (seccion 7.9).
+`isSafe` es la seguridad **efectiva** (seccion 7.9), exactamente el valor que ve Alpaca en `IsSafe`: incluye la comprobacion de datos recientes y la gracia de arranque. `verdict` es `safe`, `unsafe` o `unknown`; `reason` es un texto corto (`Safe (close delay running)`, `Unknown (boot grace or no safety verdict yet)`, `Unsafe (safety data stale)`, `Unsafe (open delay running)`, `Unsafe (sensor data missing or invalid)`, `Unsafe (safety threshold exceeded)`).
 
 **Mensaje del techo (`/dome/state`):**
 
@@ -1588,7 +1595,7 @@ Vera mensajes como:
 
 ```
 observatory/safety/status online
-observatory/safety/state {"isSafe":true,"reason":"All metrics safe"}
+observatory/safety/state {"isSafe":true,"verdict":"safe","reason":"All metrics safe"}
 observatory/safety/dome/state {"state":0,"name":"Open","reason":"endstop"}
 observatory/safety/sensors {"overall":"OK","bme280":{...},"mlx90614":{...},"sensors":[...]}
 ```
@@ -1879,7 +1886,7 @@ Asegurese de mantener la estructura JSON valida (verificar con un validador onli
 | Puente H: nivel logico | Alimente el VCC del IBT-2 con 3.3 V (seccion 3.6) |
 | Kit de puerta: no reacciona | Compruebe el modulo rele activo-BAJO (seccion 3.9.1), *Output polarity* (Active LOW) y que COM/NO esten como contacto seco en la entrada correcta |
 | Kit de puerta: el techo "se cierra solo" tras un reinicio | Es el comportamiento del kit: un reinicio del ESP32 suelta el rele (seccion 7.10) |
-| Estado TRANSITIONING en el motor de seguridad | La apertura requiere SAFE; con transiciones `IsSafe` es false |
+| Estado TRANSITIONING_TO_SAFE en el motor de seguridad | La apertura requiere SAFE; mientras cuenta *Delay to Open* `IsSafe` es false |
 
 ### 12.7 Fallos del techo (Error), alarma y coherencia de finales de carrera
 
@@ -1926,7 +1933,7 @@ El cliente MQTT intenta reconectar automaticamente con una espera creciente de 5
 
 | Causa probable | Solucion |
 | -------------- | -------- |
-| Acaba de arrancar | El motor de seguridad empieza en UNSAFE y espera *Delay to Open* (20 min) de condiciones seguras; ademas hay una gracia de arranque de 90 s |
+| Acaba de arrancar | Hasta que hay datos validos el veredicto es UNSAFE / unknown (gracia de arranque de 90 s); la primera evaluacion con datos fija el estado sin esperar *Delay to Open* |
 | Una metrica con **veto** esta insegura o sin dato | Por defecto el cielo tiene veto: nubes o fallo del MLX90614 fuerzan UNSAFE. Revise la pestana Status |
 | Umbrales muy ajustados | Revisar los valores arm/disarm en la pestana Safety |
 | Tendencias activas | Verificar que la velocidad de cambio no supera los umbrales de tendencia (humedad 5.0 %HR/min, cielo 1.0 C/min por defecto) |
@@ -1998,12 +2005,14 @@ Todos los endpoints aceptan y devuelven JSON (Content-Type: application/json), s
 | GET | `/generate_204`, `/hotspot-detect.html`, `/connecttest.txt`, `/ncsi.txt` | No | Sondeos de conectividad: en modo AP redirigen a `/setup` (portal cautivo); fuera del AP responden 404 |
 | GET | `/api/sensors/health` | No | Salud y valores de los sensores |
 | GET | `/api/safety/state` | No | Estado de la maquina de seguridad, metricas y tendencias |
-| GET | `/api/hardware` | No | Configuracion de hardware (sin secretos; incluye `api_key_set`, `ap_password_set`, `config_recovered`, `config_sanitized`) |
+| GET | `/api/hardware` | No | Configuracion de hardware (sin secretos; incluye `ntp_server`, `time_synced`, `api_key_set`, `ap_password_set`, `config_recovered`, `config_sanitized`) |
 | POST | `/api/hardware` | **Si** | Guardar hardware (incluye `api_key` y `ap_password`, de solo escritura) |
 | GET | `/api/safety` | No | Umbrales de seguridad |
 | POST | `/api/safety` | **Si** | Guardar umbrales de seguridad |
 | GET | `/api/dome` | No | Configuracion del techo y su estado en vivo (shutter, finales, driver, fallo, alarma, seguridad efectiva) |
 | POST | `/api/dome` | **Si** | Guardar configuracion del techo; `confirm_driver_change` para cambiar `driver_type`; `safety_override` (solo RAM) |
+| POST | `/api/dome/open`, `/api/dome/close`, `/api/dome/abort` | **Si** | Ordenes del techo (misma comprobacion previa y cola que Alpaca). Respuesta 200 `{"success":true,"result":"accepted"}` (o `"noop"`); 409 `{"success":false,"result":"blocked_by_safety \| hardware_not_configured \| busy \| not_supported \| faulted","error":"..."}` |
+| POST | `/api/dome/clear_error` | **Si** | Borra el estado Error del techo (posicion deducida de los finales de carrera; nunca mueve el motor). Misma respuesta JSON |
 | GET | `/api/mqtt` | No | Configuracion MQTT (la contrasena nunca se devuelve; `password_set`) |
 | POST | `/api/mqtt` | **Si** | Guardar MQTT (`password` ausente = sin cambio, `""` = borrar) |
 | GET | `/api/settings/export` | **Si** | Descargar la configuracion como JSON (sin secretos) |
@@ -2038,7 +2047,7 @@ Los miembros de los dispositivos Alpaca **no exigen clave de API** (excepto la a
 | PUT | `/api/v1/dome/{n}/openshutter` | No | Abrir el techo (sujeto a `IsSafe`) |
 | PUT | `/api/v1/dome/{n}/closeshutter` | No | Cerrar el techo |
 | PUT | `/api/v1/dome/{n}/abortslew` | No | Parar (solo puente H) |
-| PUT | `/api/v1/dome/{n}/action` | Solo `SetSafetyOverride` | Acciones `SetSafetyOverride` / `GetSafetyOverride` |
+| PUT | `/api/v1/dome/{n}/action` | Solo `SetSafetyOverride` | Acciones `SetSafetyOverride` / `GetSafetyOverride` / `ClearError` |
 | GET | `/api/v1/observingconditions/{n}/{propiedad}` | No | `temperature`, `humidity`, `pressure`, `dewpoint`, `skytemperature`, `cloudcover`, `skybrightness`, `skyquality` (estas dos solo con TSL2591), `averageperiod`, `sensordescription`, `timesincelastupdate` |
 | GET/PUT | `/api/v1/{tipo}/{n}/connected`, `connect`, `disconnect`, `devicestate`, ... | No | Miembros comunes (seccion 8.3) |
 | GET | `/api/v1/{tipo}/{n}/jsondata` | No | Configuracion del dispositivo (formulario de la pestana Devices) |
