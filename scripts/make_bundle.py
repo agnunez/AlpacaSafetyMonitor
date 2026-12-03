@@ -1,14 +1,15 @@
 """Build the release flash bundle (zip) from the current esp32dev build.
 
-Usage (from the repo root, after `pio run`):
+Usage (from the repo root):
     ~/.platformio/penv/Scripts/python.exe scripts/make_bundle.py [--guide path/to/guide.pdf]
 
 Creates alpaca_observatory_v<FW_VERSION>.zip in the repo root containing bootloader.bin,
 partitions.bin, boot_app0.bin, firmware.bin (web UI embedded), a merged image for a fresh
 install at 0x0, the Spanish installation guide (PDF), FLASHING.txt and SHA-256 sums.
 
-Refuses to run when firmware.bin is older than any source file (stale build), so a bundle
-can never ship code or web UI that differs from the tree it claims to come from.
+Runs `pio run -e esp32dev` first (a no-op when the build is current; PlatformIO decides by
+content), so the bundle always contains a build of the current tree. A file-date check was
+used before, but a git checkout touches dates without changing content and made it refuse.
 """
 import datetime
 import hashlib
@@ -25,7 +26,8 @@ PKG = os.path.join(os.path.expanduser("~"), ".platformio", "packages")
 BOOT_APP0 = os.path.join(PKG, "framework-arduinoespressif32", "tools", "partitions", "boot_app0.bin")
 ESPTOOL = os.path.join(PKG, "tool-esptoolpy", "esptool.py")
 GUIDE = os.path.join(ROOT, "Instalacion_Alpaca32_Observatorio.pdf")
-SOURCES = ["src", "lib", "include", "web", "platformio.ini", "partitions.csv", "scripts/web_assets.py"]
+PIO_CANDIDATES = [os.path.join(os.path.dirname(sys.executable), "pio.exe"),
+                  os.path.join(os.path.dirname(sys.executable), "pio"), "pio"]
 
 IMAGES = [("bootloader.bin", 0x1000), ("partitions.bin", 0x8000),
           ("boot_app0.bin", 0xE000), ("firmware.bin", 0x10000)]
@@ -35,32 +37,20 @@ def fail(msg):
     sys.exit("make_bundle: " + msg)
 
 
-def newest_source_mtime():
-    newest, newest_path = 0.0, ""
-    for item in SOURCES:
-        path = os.path.join(ROOT, item)
-        paths = [path] if os.path.isfile(path) else [
-            os.path.join(r, f) for r, _d, fs in os.walk(path) for f in fs]
-        for p in paths:
-            m = os.path.getmtime(p)
-            if m > newest:
-                newest, newest_path = m, p
-    return newest, newest_path
-
-
 def main():
     global GUIDE
     if "--guide" in sys.argv:
         GUIDE = os.path.abspath(sys.argv[sys.argv.index("--guide") + 1])
     version = re.search(r'FW_VERSION\s+"([^"]+)"',
                         open(os.path.join(ROOT, "include", "version.h")).read()).group(1)
-    fw = os.path.join(BUILD, "firmware.bin")
+    pio = next((c for c in PIO_CANDIDATES if os.path.isfile(c) or shutil.which(c)), None)
+    if pio is None:
+        fail("pio not found (run this script with the PlatformIO python, or put pio on PATH)")
+    if subprocess.run([pio, "run", "-e", "esp32dev", "-d", ROOT]).returncode != 0:
+        fail("build failed")
     for f in ("bootloader.bin", "partitions.bin", "firmware.bin"):
         if not os.path.isfile(os.path.join(BUILD, f)):
-            fail("missing %s - run `pio run` first" % f)
-    src_m, src_p = newest_source_mtime()
-    if os.path.getmtime(fw) < src_m:
-        fail("firmware.bin is older than %s - run `pio run` again" % os.path.relpath(src_p, ROOT))
+            fail("missing " + f)
     if not os.path.isfile(GUIDE):
         fail("missing " + GUIDE)
 
