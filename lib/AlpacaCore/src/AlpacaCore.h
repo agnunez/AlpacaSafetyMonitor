@@ -76,6 +76,10 @@ ParseStatus parseDouble(const char* s, double& out);     // finite decimal numbe
 // Missing/invalid ClientTransactionID -> 0
 uint32_t parseClientTransactionId(const char* s);
 
+// Alpaca parameter-name matching: names in a PUT body (form data) are case-sensitive and
+// must match exactly; names in a GET query string are case-insensitive.
+bool paramNameMatches(const char* actual, const char* wanted, bool isPut);
+
 // ---- helpers ------------------------------------------------------------------------------
 // ISO-8601 UTC "YYYY-MM-DDTHH:MM:SS.sssZ" from unix epoch seconds
 std::string formatIsoUtc(int64_t epochSeconds, int millis = 0);

@@ -118,6 +118,21 @@ void test_transaction_ids()
     TEST_ASSERT_EQUAL_UINT32(42, parseClientTransactionId("42"));
 }
 
+void test_param_name_casing()
+{
+    // GET: case-insensitive
+    TEST_ASSERT_TRUE(paramNameMatches("clienttransactionid", "ClientTransactionID", false));
+    TEST_ASSERT_TRUE(paramNameMatches("ClientTransactionID", "ClientTransactionID", false));
+    // PUT: exact
+    TEST_ASSERT_TRUE(paramNameMatches("AveragePeriod", "AveragePeriod", true));
+    TEST_ASSERT_FALSE(paramNameMatches("averageperiod", "AveragePeriod", true));
+    TEST_ASSERT_FALSE(paramNameMatches("clienttransactionid", "ClientTransactionID", true));
+    // prefixes and nulls never match
+    TEST_ASSERT_FALSE(paramNameMatches("Slave", "Slaved", false));
+    TEST_ASSERT_FALSE(paramNameMatches("Slaved2", "Slaved", false));
+    TEST_ASSERT_FALSE(paramNameMatches(nullptr, "Slaved", false));
+}
+
 void test_parse_bool()
 {
     bool b = false;
@@ -247,5 +262,6 @@ int main(int, char**)
     RUN_TEST(test_iso_time);
     RUN_TEST(test_uuid_stable);
     RUN_TEST(test_examples);
+    RUN_TEST(test_param_name_casing);
     return UNITY_END();
 }

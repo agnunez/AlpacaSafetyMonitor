@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <ctype.h>
 
 namespace alpaca {
 
@@ -173,6 +174,16 @@ uint32_t parseClientTransactionId(const char* s)
 {
     uint32_t v = 0;
     return parseUInt32(s, v) == ParseStatus::Ok ? v : 0;
+}
+
+bool paramNameMatches(const char* actual, const char* wanted, bool isPut)
+{
+    if (!actual || !wanted) return false;
+    if (isPut) return strcmp(actual, wanted) == 0;
+    for (; *actual && *wanted; ++actual, ++wanted) {
+        if (tolower((unsigned char)*actual) != tolower((unsigned char)*wanted)) return false;
+    }
+    return *actual == *wanted;
 }
 
 std::string formatIsoUtc(int64_t t, int millis)

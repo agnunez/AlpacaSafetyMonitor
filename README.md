@@ -6,9 +6,11 @@ ESP32 firmware that exposes an observatory **roll-off roof** to ASCOM Alpaca cli
 - **ObservingConditions** - temperature, humidity, pressure, dew point, sky temperature, cloud cover and (optionally) sky brightness / SQM
 - **Dome** (shutter only) - opens and closes the roof through a motor driver or a garage/gate kit, and closes it automatically when conditions turn unsafe
 
-> **Status: not yet validated on hardware or with ASCOM ConformU.** The logic has 170 native unit tests and the
-> firmware builds, but no bench or sky test results exist yet. If you build this, please run
-> [ConformU](https://github.com/ASCOMInitiative/ConformU) against all three devices and report the result.
+> **Status: not yet validated with roof hardware or sensors.** The logic has 180 native unit tests. On a bare
+> ESP32 (no sensors, no roof driver) [ConformU](https://github.com/ASCOMInitiative/ConformU) 4.0 reports
+> 0 errors and 0 issues for SafetyMonitor and Dome and a clean Alpaca protocol check for all three devices;
+> ObservingConditions reports issues only because no sensor delivers readings. Repeat ConformU with the
+> sensors and the roof driver connected before relying on it.
 > Treat the roof control as experimental and keep a hardware emergency stop and over-travel limits in the circuit.
 
 Version: see `include/version.h` (single source of truth, `FW_VERSION`). History: [CHANGELOG.md](CHANGELOG.md).
@@ -48,13 +50,14 @@ These are sample circuits. Verify them against your boards' datasheets; mains wi
 Requirements: [PlatformIO](https://platformio.org/) (CLI or VS Code extension) and a USB cable.
 
 1. Clone the repository and open it in PlatformIO.
-2. Build and flash the firmware, then the web UI filesystem (SPIFFS image from `data/`):
+2. Build and flash the firmware:
 
    ```
    pio run -t upload
-   pio run -t uploadfs
    pio device monitor        # serial console, 115200 baud
    ```
+
+   The web UI (`web/`) is **embedded in the firmware** at build time (`scripts/web_assets.py`), so there is no separate filesystem upload: `uploadfs` / `buildfs` are not needed and `spiffs.bin` is not part of an installation. SPIFFS only holds `/config.json` and `/settings.json` and is formatted automatically on first boot if empty. After changing anything in `web/`, rebuild and flash the firmware. The UI is available in English and Spanish (EN/ES switch in the page header; new texts need an entry in the Spanish dictionary in `web/js/i18n.js`, or they stay in English).
 
    `pio run` builds the default environment `esp32dev`; the `native` environment only runs the host unit tests (`pio test -e native`).
 
@@ -99,7 +102,7 @@ All devices answer the common members `connected` (GET/PUT), `connect`, `disconn
 |---|---|---|---|
 | SafetyMonitor (`safetymonitor/0`) | 3 | `issafe` | Reports the supervisor's effective safety. `devicestate`: `IsSafe` |
 | ObservingConditions (`observingconditions/0`) | 2 | `averageperiod` (GET, PUT only 0), `temperature`, `humidity`, `pressure`, `dewpoint`, `skytemperature`, `cloudcover`, `skybrightness`, `skyquality`, `rainrate`, `starfwhm`, `windspeed`, `windgust`, `winddirection`, `sensordescription`, `timesincelastupdate`, `refresh` | A property is implemented iff a registered sensor provides it; otherwise NotImplemented. Today: temperature, humidity, pressure, dew point (BME280), sky temperature, cloud cover (MLX90614); sky brightness and sky quality with the TSL2591 enabled. Rain, wind and FWHM are NotImplemented. No valid reading gives ValueNotSet (0x402). `refresh` is NotImplemented. Cloud cover is an uncalibrated estimate (100 + 6 x sky temperature, clamped), SQM is an uncalibrated estimate |
-| Dome (`dome/0`) | 3 | `shutterstatus`, `slewing`, `slaved` (GET, PUT false), `athome`, `atpark`, `azimuth`/`altitude` (NotImplemented), `cansetshutter` (true) and the other `can*` (false), `openshutter`, `closeshutter`, `abortslew`, `slewto*`, `park`, `setpark`, `findhome`, `synctoazimuth` (NotImplemented) | Shutter only. `slewing` is true while Opening/Closing. Refused commands return InvalidOperation (0x40B) with a message (unsafe, not configured, faulted, busy, gate kit cannot stop). `abortslew` is NotSupported on the gate kit. `devicestate`: `ShutterStatus`, `Slewing`, `AtHome`, `AtPark` |
+| Dome (`dome/0`) | 3 | `shutterstatus`, `slewing`, `slaved` (GET, PUT false), `athome`, `atpark`, `azimuth`/`altitude` (NotImplemented), `cansetshutter` (true when a roof driver is configured) and the other `can*` (false), `openshutter`, `closeshutter`, `abortslew`, `slewto*`, `park`, `setpark`, `findhome`, `synctoazimuth` (NotImplemented) | Shutter only. `slewing` is true while Opening/Closing. Refused commands return InvalidOperation (0x40B) with a message (unsafe, faulted, busy, gate kit cannot stop). Without a configured driver `openshutter`/`closeshutter` return NotImplemented and `abortslew` succeeds as a no-op. `abortslew` is NotSupported on the gate kit. `devicestate`: `ShutterStatus`, `Slewing`, `AtHome`, `AtPark` |
 
 Custom Actions (Dome): `SetSafetyOverride` (parameter `true`/`false`, API key required when set), `GetSafetyOverride` and `ClearError` (re-derives the roof state from the endstops, can never drive the motor, therefore unauthenticated like OpenShutter/CloseShutter; returns the result code as string). Results are strings.
 
@@ -159,7 +162,8 @@ Application routes (web UI):
 | `/api/wifi/ap` | POST | yes | Start the setup AP |
 | `/api/ota/version` | GET | no | `{"version": ...}` |
 | `/api/ota/upload` | POST | yes | Firmware image (multipart upload) |
-| `/api/ota/fs` | POST | yes | Filesystem image (multipart upload) |
+| `/api/ota/fs` | POST | yes | Legacy/advanced: replaces the SPIFFS image (config files are kept). Not needed for UI updates |
+| `/api/system` | GET | no | Diagnostics: `uptime_s`, `free_heap`, `min_free_heap`, `max_alloc_heap` |
 
 Errors: `400 {"error":"validation failed","fields":[{"field":"safety.sky_temp.weight","message":"..."}]}` (nothing is applied), `401 {"error":"api key required"}`, `429` with `Retry-After` after repeated wrong keys (5 failures in 60 s lock authentication for 30 s).
 
@@ -185,7 +189,7 @@ All strings are JSON-escaped. Credentials are stored in NVS, not in the exported
 - **Protected** (when a key is set): every POST/DELETE of settings, import/export, WiFi changes, OTA, Alpaca `jsondata` POST and settings save, and the `SetSafetyOverride` Action.
 - **Exempt:** all GET status routes (no secrets in them), the static UI, discovery and management, and the Alpaca device members including `openshutter` / `closeshutter` / `abortslew` and `connected`. Alpaca clients (N.I.N.A., etc.) cannot send a custom header, and `closeshutter` / `abortslew` must always work. Consequence: anyone on the network can open or close the roof when conditions are safe; opening while unsafe is refused unless the (authenticated, expiring) override is active. Protect the network accordingly.
 - The setup AP is WPA2 (`alpaca-setup`) on fresh devices; open on migrated devices. Change it in the Hardware tab.
-- The web UI inserts device-supplied text with jQuery `.text()`; two places still use `.html()` (see REVIEW.md E4).
+- The web UI inserts device-supplied text with jQuery `.text()` or escapes it before building markup (see REVIEW.md E4).
 
 ## OTA updates
 
@@ -193,10 +197,11 @@ OTA tab of the web UI, or from the command line:
 
 ```
 curl -H "X-Api-Key: <key>" -F "file=@.pio/build/esp32dev/firmware.bin" http://<ip>/api/ota/upload
-curl -H "X-Api-Key: <key>" -F "file=@.pio/build/esp32dev/spiffs.bin"   http://<ip>/api/ota/fs
 ```
 
-Firmware images must start with the ESP32 magic byte 0xE9; an optional `X-Update-MD5` header (32 hex characters) is verified. Updates are refused (HTTP 409) while the roof is moving or another update runs. `/config.json` and `/settings.json` are saved and restored around a filesystem update. The device reboots after a successful upload. A gate-kit roof **closes on that reboot**. The partition table has two 1.5 MB app slots, 320 KB SPIFFS and 20 KB NVS (`partitions.csv`).
+The web UI is part of `firmware.bin`, so a firmware OTA updates the UI too. A separate filesystem image is not needed. The legacy endpoint `POST /api/ota/fs` (OTA tab "Filesystem image") still exists for advanced use: it replaces the SPIFFS image and keeps `/config.json` and `/settings.json`.
+
+Firmware images must start with the ESP32 magic byte 0xE9; an optional `X-Update-MD5` header (32 hex characters) is verified. Updates are refused (HTTP 409) while the roof is moving or another update runs. On a (legacy) filesystem update `/config.json` and `/settings.json` are saved and restored. The device reboots after a successful upload. A gate-kit roof **closes on that reboot**. The partition table has two 1.5 MB app slots, 320 KB SPIFFS and 20 KB NVS (`partitions.csv`).
 
 ## Tests
 
@@ -206,14 +211,14 @@ Pure logic is tested on the host (no hardware, MinGW/gcc, C++14):
 pio test -e native
 ```
 
-Suites (170 test cases, all passing): `test_roof` (state machine), `test_supervisor` (supervisor rules, command pre-checks), `test_safety` (Magnus dew point, veto aggregation, thresholds, trend), `test_sensors` (measurement table, health tracker, provider selection, SQM), `test_alpaca` (error numbers, response builder, parameter parsing, DeviceState, UUIDs), `test_settings` (validator, pin conflicts, v1 to v2 migration, sanitiser, auth throttle). Hardware-facing code (drivers, `SettingsManager`, web handlers) is not covered by native tests.
+Suites (180 test cases, all passing): `test_roof` (state machine), `test_supervisor` (supervisor rules, command pre-checks), `test_safety` (Magnus dew point, veto aggregation, thresholds, trend), `test_sensors` (measurement table, health tracker, provider selection, SQM), `test_alpaca` (error numbers, response builder, parameter parsing, DeviceState, UUIDs), `test_settings` (validator, pin conflicts, v1 to v2 migration, sanitiser, auth throttle). Hardware-facing code (drivers, `SettingsManager`, web handlers) is not covered by native tests.
 
 ## Project structure
 
 ```
 AlpacaSafetyRoR/
 ├── platformio.ini            # env esp32dev (pinned platform + libs), env native (tests)
-├── partitions.csv            # dual OTA + 320 KB SPIFFS + 20 KB NVS
+├── partitions.csv            # dual OTA + 320 KB SPIFFS (config only) + 20 KB NVS
 ├── include/
 │   ├── Config.h              # all compile-time defaults (GPIOs, timing, thresholds)
 │   └── version.h             # FW_VERSION, single version source
@@ -231,8 +236,10 @@ AlpacaSafetyRoR/
 │   ├── SensorManager.*, SensorBase.*, ISensor.h, BME280Sensor.*, MLX90614Sensor.*, TSL2591Sensor.*
 │   ├── SettingsManager.*     # config.json, NVS, import/export, candidate/commit
 │   ├── WiFiManager.*, MqttClient.*, OTAHandler.*, ApiAuth.*
+│   ├── WebUi.*               # serves the embedded web UI (gzip, ETag, no-cache)
 │   └── DomeDevice.*, SafetyMonitorDevice.*, ObservingConditionsDevice.*   # Alpaca device implementations
-├── data/www/                 # web UI (setup.html, js/app.js, css/theme.css, gzipped jQuery/Bootstrap)
+├── web/                      # web UI sources (setup.html, js/app.js, css/theme.css, gzipped jQuery/Bootstrap), embedded in the firmware
+├── scripts/web_assets.py     # PlatformIO pre-script: gzips web/ and generates the embedded-assets header
 ├── test/                     # Unity suites: test_roof, test_supervisor, test_safety, test_sensors, test_alpaca, test_settings
 └── docs/
     ├── DEVELOPER.md          # architecture, how to add a sensor / device / roof driver

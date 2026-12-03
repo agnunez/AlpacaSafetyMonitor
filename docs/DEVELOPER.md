@@ -7,11 +7,11 @@ Architecture deep-dive and extension how-tos for AlpacaSafetyRoR (firmware 2.1.x
 | Item | Value | Why |
 |---|---|---|
 | Platform | `espressif32@6.4.0` (Arduino core 2.0.x, ESP-IDF 4.4) | An unpinned platform pulled Arduino core 3.x, which breaks the async web server stack and changes the IDF task watchdog API. The code relies on the 4.4 `esp_task_wdt_init(timeout, panic)` signature. |
-| Web server | `ESP32Async/ESPAsyncWebServer@3.6.0` + `ESP32Async/AsyncTCP@3.3.2` | The maintained fork; the old me-no-dev repos are unmaintained. |
+| Web server | `ESP32Async/ESPAsyncWebServer@3.12.1` + `ESP32Async/AsyncTCP@3.6.1` | The maintained fork; the old me-no-dev repos are unmaintained. 3.6.0 had published advisories (CRLF injection, multipart-boundary DoS) and more concurrency failures. Still requires Arduino core 2.0.x. |
 | Others | ArduinoJson 6.21.5, Adafruit MLX90614 2.1.5 / BME280 2.2.4 / BusIO 1.14.5 / Unified Sensor 1.1.14, PubSubClient 2.8 | All pinned for reproducible builds. |
 | Native tests | `[env:native]`, `-std=gnu++14`, `test_build_src = no`, `lib_ignore = AlpacaServerESP32` | Host unit tests of the pure `lib/*Core` code. |
 
-The host compiler on the Windows development machine is MinGW gcc 6.3, so **pure code is C++14 and must avoid anything newer** (no `std::optional`, no structured bindings, no `constexpr` `if`). Commands: `pio run` (default env `esp32dev`), `pio run -t upload`, `-t uploadfs`, `pio test -e native`.
+The host compiler on the Windows development machine is MinGW gcc 6.3, so **pure code is C++14 and must avoid anything newer** (no `std::optional`, no structured bindings, no `constexpr` `if`). Commands: `pio run` (default env `esp32dev`), `pio run -t upload` (includes the web UI), `pio test -e native`.
 
 ## 2. Layers
 
@@ -149,7 +149,7 @@ Follow `tsl2591_enabled` / `sqm_offset` through every layer:
 4. `lib/SettingsCore/src/SettingsValidator.cpp` - range / pin checks (`sqm_offset` is -20..20); add any pin to `validatePinConflicts`.
 5. `lib/SettingsCore/src/SettingsSanitizer.cpp` - register numeric fields so a corrupt stored value is replaced at boot.
 6. `SettingsManager::rebootRequired` - add the field if it only applies after reboot (sensor creation does).
-7. `data/www/setup.html` + `data/www/js/app.js` - Hardware tab control, load and save.
+7. `web/setup.html` + `web/js/app.js` - Hardware tab control, load and save.
 8. Tests in `test/test_settings` (validator accepts/rejects, sanitiser, migration default).
 
 ### Step 6 - safety use (optional)
@@ -265,4 +265,13 @@ Hardware-facing code (`src/*`) has no automated tests; changes there need a benc
 - Do not return or log secrets (API key, passwords).
 - The Alpaca device members are unauthenticated by design; do not put configuration or secrets behind them.
 - `FW_VERSION` is defined only in `include/version.h`.
-- After changes to `data/`, remember `pio run -t uploadfs` (or the filesystem OTA).
+- After changes to `web/`, rebuild and flash the firmware (the UI is embedded; `uploadfs` is not needed).
+- Do not serve the web UI from SPIFFS: the partition is small (a full image was silently truncated by `mkspiffs`) and concurrent SPIFFS reads returned short data under browser load. SPIFFS holds only `/config.json` and `/settings.json`.
+
+### Web UI embedding pipeline
+
+1. `scripts/web_assets.py` (`extra_scripts = pre:` in `platformio.ini`) gzips every file in `web/` at build time; files already ending in `.gz` are taken as is.
+2. It generates `$BUILD_DIR/web_assets/web_assets_data.h` (the gzipped bytes of every asset).
+3. `src/WebUi.cpp` (`registerWebUi()`, called from `main.cpp`) serves them from flash at `/setup`, `/js/*`, `/css/*`: exact path match only, `Content-Encoding: gzip`, an ETag (hash of the content, `304` on a matching `If-None-Match`) and `Cache-Control: no-cache`, so browsers revalidate cheaply and never keep an old UI after a firmware update.
+
+To add a UI file, put it in `web/` and rebuild.

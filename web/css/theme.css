@@ -79,3 +79,13 @@ a.nav-link {
 /* Tabs: allow wrapping on small screens */
 .nav-tabs { flex-wrap: wrap; }
 .nav-tabs .nav-link { font-size: 0.85rem; padding: 0.35rem 0.6rem; }
+/* Language switch (EN / ES) in the page header */
+#lang-switch .btn {
+    padding: 0 .5rem;
+    line-height: 1.5;
+}
+#lang-switch .btn.active {
+    background-color: var(--primary);
+    border-color: var(--border);
+    color: #fff;
+}

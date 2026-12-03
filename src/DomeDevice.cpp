@@ -18,7 +18,10 @@ bool DomeDevice::begin()
 }
 
 // ----- Capabilities -----
-void DomeDevice::aGetCanSetShutter (AsyncWebServerRequest *r) { _alpacaServer->respondBool(r, true); }
+// No roof driver configured (driver_type None): the shutter cannot be operated
+void DomeDevice::aGetCanSetShutter (AsyncWebServerRequest *r) {
+    _alpacaServer->respondBool(r, _ctrl.runningDriverType() != DriverType::None);
+}
 void DomeDevice::aGetCanSetAzimuth (AsyncWebServerRequest *r) { _alpacaServer->respondBool(r, false); }
 void DomeDevice::aGetCanSetAltitude(AsyncWebServerRequest *r) { _alpacaServer->respondBool(r, false); }
 void DomeDevice::aGetCanSetPark    (AsyncWebServerRequest *r) { _alpacaServer->respondBool(r, false); }
@@ -81,16 +84,29 @@ static void respondCommand(AlpacaServer* srv, AsyncWebServerRequest* r, DomeComm
     else     srv->respondOk(r);
 }
 
+// CanSetShutter is False without a configured driver, so ASCOM expects NotImplemented then
+static void respondShutterCommand(AlpacaServer* srv, AsyncWebServerRequest* r, DomeCommandResult res)
+{
+    if (res == DomeCommandResult::HardwareNotConfigured)
+        srv->respondError(r, ErrNotImplemented, "No roof driver configured (CanSetShutter is False)");
+    else
+        respondCommand(srv, r, res);
+}
+
 void DomeDevice::aPutOpenShutter(AsyncWebServerRequest *r) {
-    respondCommand(_alpacaServer, r, _ctrl.openShutter());
+    respondShutterCommand(_alpacaServer, r, _ctrl.openShutter());
 }
 
 void DomeDevice::aPutCloseShutter(AsyncWebServerRequest *r) {
-    respondCommand(_alpacaServer, r, _ctrl.closeShutter());
+    respondShutterCommand(_alpacaServer, r, _ctrl.closeShutter());
 }
 
 void DomeDevice::aPutAbortSlew(AsyncWebServerRequest *r) {
-    respondCommand(_alpacaServer, r, _ctrl.abortSlew());
+    // ASCOM: AbortSlew must not fail. Without a configured driver nothing can be moving,
+    // so it is a successful no-op. (A gate kit that cannot stop still reports NotSupported.)
+    DomeCommandResult res = _ctrl.abortSlew();
+    if (res == DomeCommandResult::HardwareNotConfigured) res = DomeCommandResult::NoOp;
+    respondCommand(_alpacaServer, r, res);
 }
 
 void DomeDevice::aPutSlewToAzimuth(AsyncWebServerRequest *r) {
