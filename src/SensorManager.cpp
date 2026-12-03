@@ -62,13 +62,16 @@ bool SensorManager::_beginSensors()
         _sensors[_count++] = new BME280Sensor(*_wire, hw.bme280_addr);
         _sensors[_count++] = new MLX90614Sensor(*_wire, hw.mlx90614_addr);
         if (hw.tsl2591_enabled) _sensors[_count++] = new TSL2591Sensor(*_wire, &hw.sqm_offset);
-        for (size_t i = 0; i < _count; i++) _providesMask |= _sensors[i]->provides();
     } else {
         for (size_t i = 0; i < _count; i++) _sensors[i]->applyConfig(hw);
     }
 
     bool allOk = true;
-    for (size_t i = 0; i < _count; i++) allOk = _sensors[i]->begin() && allOk;
+    for (size_t i = 0; i < _count; i++) {
+        const bool ok = _sensors[i]->begin();
+        if (ok) _markStarted(i);
+        allOk = ok && allOk;
+    }
 
     Serial.println(allOk ? F("# SensorManager: all sensors initialized OK")
                          : F("# SensorManager: one or more sensors FAILED to initialize"));
@@ -101,7 +104,7 @@ void SensorManager::update()
     }
 
     for (size_t i = 0; i < _count; i++) {
-        if (_sensors[i]->health() == SensorHealth::FAILED) _sensors[i]->tryReconnect();
+        if (_sensors[i]->health() == SensorHealth::FAILED && _sensors[i]->tryReconnect()) _markStarted(i);
         _sensors[i]->read();   // I2C happens here only (loop context); TSL2591 never blocks
     }
 }

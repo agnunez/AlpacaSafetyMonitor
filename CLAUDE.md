@@ -58,7 +58,7 @@ Top-level instances in `main.cpp` receive their dependencies by reference.
 
 - Web UI: `GET /setup` (`/` redirects there). Setup AP: SSID = hostname, `http://192.168.4.1/setup`.
 - REST (see README for the full table and auth): `/api/hardware`, `/api/safety`, `/api/safety/state`, `/api/dome` (GET live state, POST settings + `safety_override`), `POST /api/dome/{open,close,abort,clear_error}` (auth, JSON result), `/api/mqtt`, `/api/sensors/health`, `GET /api/system` (uptime/heap diagnostics, no auth), `/api/settings/export|import`, `/api/wifi/{scan,status,networks,connect,ap}`, `/api/ota/{version,upload,fs}`.
-- Alpaca: UDP discovery 32227; `/management/*`; `/api/v1/{safetymonitor,observingconditions,dome}/0/*`; `/setup/v1/<type>/0/setup`; `PUT /management/v1/server/save`.
+- Alpaca: UDP discovery 32227; `/management/*`; `/api/v1/{safetymonitor,observingconditions,dome}/0/*` (ObservingConditions implements only measurements whose sensor has initialised at least once; `TimeSinceLastUpdate` -1 = never read); `/setup/v1/<type>/0/setup`; `PUT /management/v1/server/save`.
 - Auth: optional API key, header `X-Api-Key` (or `apikey` parameter); no key set = open. Alpaca device members are intentionally unauthenticated.
 
 ## Hardware
@@ -67,4 +67,4 @@ Back-ends: `driver_type` 0 None (roof stays in Error "unconfigured"), 1 BTS7960 
 
 ## Status
 
-Not validated with roof hardware or sensors. ConformU 4.0 on a bare board (no sensors, driver None): SafetyMonitor and Dome 0 issues, Alpaca protocol clean for all three; ObservingConditions issues are only "no reading" (no sensors). Do not claim more in docs. Web UI load test (6 parallel connections, 270 requests): 0 failures after embedding.
+Not validated with roof hardware or sensors. ConformU 4.0 on a bare board (no sensors, driver None): SafetyMonitor, ObservingConditions and Dome 0 errors/warnings/issues, Alpaca protocol clean for all three (2.1.2). Not yet run with sensors or a roof driver. Do not claim more in docs. Web UI load test (6 parallel connections, 270 requests): 0 failures after embedding.

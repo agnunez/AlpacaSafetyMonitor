@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>
+#include <atomic>
 #include <ArduinoJson.h>
 #include "ISensor.h"
 #include "SensorBase.h"
@@ -31,9 +32,12 @@ public:
     // Convenience: value or NaN
     float valueOrNan(sensorcore::Measurement m) const;
 
-    // True when any REGISTERED sensor provides m (fixed at boot, independent of health)
+    // True when a sensor that provides m has initialised successfully at least once
+    // (sticky: a sensor that fails later still counts, its reads then report no value).
+    // A sensor absent since boot does not count, so Alpaca reports its measurements as
+    // not implemented instead of "no value" forever. Safe to call from any task.
     bool provides(sensorcore::Measurement m) const {
-        return (_providesMask & sensorcore::measurementBit(m)) != 0;
+        return (_availableMask.load(std::memory_order_relaxed) & sensorcore::measurementBit(m)) != 0;
     }
 
     // "<name> sensor, health <h>" for the first registered provider of m. False if none.
@@ -65,7 +69,8 @@ private:
     static constexpr size_t kMaxSensors = 8;
     SensorBase*     _sensors[kMaxSensors] = {};
     size_t          _count = 0;
-    uint32_t        _providesMask = 0;
+    std::atomic<uint32_t> _availableMask{0};   // written in loop(), read by the async task
+    void _markStarted(size_t i) { _availableMask.fetch_or(_sensors[i]->provides(), std::memory_order_relaxed); }
 
     unsigned long   _lastBusRecoveryMs = 0;
 

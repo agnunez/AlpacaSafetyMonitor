@@ -138,7 +138,7 @@ Contract (see `TSL2591Sensor::read()`):
 - Honour `Wire.setTimeOut` (50 ms is set by `SensorManager`).
 
 ### Step 4 - registration
-`SensorManager::_beginSensors()` creates sensors once at boot (`kMaxSensors = 8`). **Registration order is provider priority**: for each measurement the first healthy registered sensor with a finite value wins (`selectProvider`). The TSL2591 is created only `if (hw.tsl2591_enabled)`. The provides mask is accumulated at that point, which is how ObservingConditions decides a property is implemented (`provides(m)`): a property no registered sensor provides answers NotImplemented, one that is provided but has no valid value answers ValueNotSet.
+`SensorManager::_beginSensors()` creates sensors once at boot (`kMaxSensors = 8`). **Registration order is provider priority**: for each measurement the first healthy registered sensor with a finite value wins (`selectProvider`). The TSL2591 is created only `if (hw.tsl2591_enabled)`. ObservingConditions decides a property is implemented with `provides(m)`: true once a sensor providing `m` has initialised successfully (in `_beginSensors()` or a later `tryReconnect()`; an atomic, sticky mask). A sensor absent since boot leaves its properties NotImplemented (value, `SensorDescription`, `TimeSinceLastUpdate` consistently, as ConformU requires); a started sensor without a valid value answers ValueNotSet, and `TimeSinceLastUpdate` answers -1 (ASCOM: never received).
 
 ### Step 5 - settings flag (if the sensor is optional or configurable)
 Follow `tsl2591_enabled` / `sqm_offset` through every layer:
