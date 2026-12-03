@@ -30,7 +30,7 @@ void SafetyMonitorDevice::updateSafetyState(bool safe)
 // ---------------------------------------------------------------------------
 void SafetyMonitorDevice::aGetIsSafe(AsyncWebServerRequest* request)
 {
-    _alpacaServer->respondBool(request, _dome.isSafeEffective());
+    _alpacaServer->respondBool(request, isConnected() && _dome.isSafeEffective());
 }
 
 void SafetyMonitorDevice::writeDeviceState(alpaca::StateList& list)

@@ -9,20 +9,6 @@
 
 using namespace alpaca;
 
-// GET handler matching exactly one path (the stock on()/serveStatic() handlers also match
-// "<path>/..." and would shadow /setup/v1/... device setup routes).
-class ExactGetHandler : public AsyncWebHandler
-{
-    String _path;
-    ArRequestHandlerFunction _fn;
-public:
-    ExactGetHandler(const char* path, ArRequestHandlerFunction fn) : _path(path), _fn(fn) {}
-    bool canHandle(AsyncWebServerRequest *request) const override {
-        return request->method() == HTTP_GET && request->url() == _path;
-    }
-    void handleRequest(AsyncWebServerRequest *request) override { _fn(request); }
-};
-
 AlpacaServer::AlpacaServer(const char* name)
 {
     uint8_t mac_adr[6];
@@ -90,13 +76,9 @@ void AlpacaServer::_registerCallbacks()
     _serverTCP->on("/management/v1/description", HTTP_GET, LHF(_getDescription));
     _serverTCP->on("/management/v1/configureddevices", HTTP_GET, LHF(_getConfiguredDevices));
 
-    // Server setup page: exact match so it never shadows /setup/v1/{type}/{n}/setup
-    _serverTCP->addHandler(new ExactGetHandler("/setup", [](AsyncWebServerRequest *request) {
-        request->send(SPIFFS, "/www/setup.html", "text/html");
-    }));
+    // The web UI (/setup, /js, /css) is embedded in the firmware and registered by the
+    // application (src/WebUi.cpp); this library only serves the Alpaca API.
     _serverTCP->serveStatic(SETTINGS_FILE, SPIFFS, SETTINGS_FILE);
-    _serverTCP->serveStatic("/js", SPIFFS, "/www/js/").setCacheControl("max-age=3600");
-    _serverTCP->serveStatic("/css", SPIFFS, "/www/css/").setCacheControl("max-age=3600");
 
     _serverTCP->on("/jsondata", HTTP_GET, LHF(_getJsondata));
     _serverTCP->on("/links", HTTP_GET, LHF(_getLinks));
@@ -176,8 +158,10 @@ void AlpacaServer::_getConfiguredDevices(AsyncWebServerRequest *request){
 // ---------------------------------------------------------------------------------------
 const char* AlpacaServer::_rawParam(AsyncWebServerRequest *request, const char* name)
 {
+    // Alpaca: PUT body parameter names are case-sensitive, GET query names are not
+    const bool isPut = request->method() == HTTP_PUT;
     for(size_t i=0; i< request->args(); i++) {
-        if (request->argName(i).equalsIgnoreCase(name)) {
+        if (paramNameMatches(request->argName(i).c_str(), name, isPut)) {
             return request->arg(i).c_str();
         }
     }

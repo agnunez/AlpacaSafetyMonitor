@@ -1,6 +1,6 @@
 # AlpacaSafetyRoR — Code Review (2026-12-02)
 
-Scope: the whole firmware (`src/`, `lib/AlpacaServerESP32/src/`), the web UI (`data/www/`), the docs and repo hygiene. Reviewed at commit `9b3d317`.
+Scope: the whole firmware (`src/`, `lib/AlpacaServerESP32/src/`), the web UI (`web/`), the docs and repo hygiene. Reviewed at commit `9b3d317`.
 Paths are relative to the repo root. Severity: **C** = critical (roof/safety or protocol broken), **H** = high, **M** = medium, **L** = low.
 **Status after the refactor (2026-12-02, HEAD 193449c) is in the table at the end of this file.** The findings below are kept as written at review time.
 
@@ -75,9 +75,9 @@ Items marked ✔ were confirmed by hand in the source. The rest come from a full
 | E1 | H | No authentication or CSRF protection anywhere: config, OTA upload, dome open/close, safety override. | all routes |
 | E2 | H | OTA only checks the 0xE9 magic byte. If the image is bad, `Update.abort()` runs before `begin()`, so the handler likely replies "success" and reboots. No MD5 or size check. | `src/OTAHandler.cpp:29-40,56` |
 | E3 | M | WiFi AP mode: the setup AP is open, has no `/` page (the captive portal won't pop up), never retries the stored networks, and stays in AP+STA after connecting. A slow router after a power cut leaves the unit stranded in AP mode. The hostname `alpaca_esp32` contains `_`, which is invalid in DNS. | `src/WiFiManager.cpp:102-158`, `src/Config.h:6` |
-| E4 | M | XSS: scanned SSIDs (attacker-controlled), stored SSIDs, sensor names and DeviceName are put into the page with `.html()` without escaping. | `data/www/js/app.js:23,49,103,152,155,197` |
+| E4 | M | XSS: scanned SSIDs (attacker-controlled), stored SSIDs, sensor names and DeviceName are put into the page with `.html()` without escaping. | `web/js/app.js:23,49,103,152,155,197` |
 | E5 | M | MQTT: no LWT and no retained messages. The 256-byte default buffer probably drops the `sensors` payload. `reason` is not JSON-escaped. `publishSensorFailure` is never called. | `src/MqttClient.cpp:59-124` |
-| E6 | H | The UI calls routes that do not exist: `POST /api/wifi/delete` (the firmware has `DELETE /api/wifi/networks`), `POST /api/wifi/ap`, `PUT /management/v1/server/save` (the firmware has `GET /save_settings`). | `data/www/js/app.js:174,180,238` |
+| E6 | H | The UI calls routes that do not exist: `POST /api/wifi/delete` (the firmware has `DELETE /api/wifi/networks`), `POST /api/wifi/ap`, `PUT /management/v1/server/save` (the firmware has `GET /save_settings`). | `web/js/app.js:174,180,238` |
 | E7 | H | The Status tab expects `sensors[]`, `safe` and `metrics[].safe` but the firmware sends `bme280`/`mlx90614`, `is_safe` and flat `*_safe` flags, so **the UI always shows UNSAFE** with an empty sensor table. | `app.js:47-68` vs `src/SensorManager.cpp:151-161`, `src/SafetyEngine.cpp:261-270` |
 | E8 | L | `theme.css:60` references the missing `/images/ascom.png`. There is a stray zero-width space at `theme.css:86`. | |
 
@@ -205,11 +205,12 @@ Commits: `b0bcc22` hygiene, `23c0bf9` platform pin, `4bdc9c3` P1/T1-A roof core,
 | E1 | Partially | 4bdc9c3, 193449c | Optional API key (SHA-256, 429 lockout) on all state-changing routes. **Remaining:** no key by default (open), plain HTTP (key in clear), no CSRF token, and Alpaca device members (open/close/abort) are intentionally unauthenticated |
 | E2 | Fixed | 193449c | Magic byte + optional MD5, real error paths, refused while moving, filesystem OTA preserves settings |
 | E3 | Fixed | 73560f8, 193449c | WPA2 setup AP (open on migrated devices), captive-portal redirect, periodic retry of stored networks, AP shut down after connect, hostname sanitised for DNS |
-| E4 | Fixed | 193449c, P6 (uncommitted) | All server strings are escaped or inserted with `.text()` (device tab titles, WiFi status, safety table, jsonFormer titles; `eval` of string values uses `JSON.stringify`) |
+| E4 | Fixed | 193449c, P6 (uncommitted) | All server strings are escaped or inserted with `.text()` (device tab titles, WiFi status, safety table, jsonFormer titles). The jsonFormer `eval()` was not actually removed in P6; it was completed in the follow-up that moved the UI to `web/` (no `eval()` left) |
 | E5 | Fixed | 73560f8 | LWT + retained, 1024 B buffer, escaped JSON. The unused `publishSensorFailure()` was removed in P6 |
 | E6 | Fixed | 193449c | UI uses `DELETE /api/wifi/networks`, `/api/wifi/ap`, `PUT /management/v1/server/save` |
 | E7 | Fixed | 9e59746, 193449c | Status tab reads `sensors[]`, `is_safe`, `metrics{}` |
 | E8 | Fixed | 193449c | No `ascom.png` reference, no stray zero-width space |
+| E9 | Fixed | uncommitted (follow-up) | Found on hardware: the 320 KB SPIFFS partition was full, so `mkspiffs` silently truncated `setup.html` (build still SUCCESS; Devices/MQTT/OTA/Backup tabs broken in the 2.1.0 bundle), and concurrent browser requests got short/empty SPIFFS reads (partial or hanging pages). Fixed by embedding the UI in the firmware (`scripts/web_assets.py`, `src/WebUi.cpp`) and upgrading ESPAsyncWebServer 3.12.1 / AsyncTCP 3.6.1. Not validated under load beyond bench use |
 
 ### F. Code quality
 

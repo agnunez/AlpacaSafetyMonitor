@@ -11,6 +11,7 @@
     <script src="/js/jquery-ui.min.js"></script>
     <script src="/js/bootstrap.min.js"></script>
     <script src="/js/jsonFormer.jquery.js"></script>
+    <script src="/js/i18n.js"></script>
     <script src="/js/app.js"></script>
 </head>
 <body>
@@ -23,6 +24,10 @@
                 <input type="password" class="form-control form-control-sm mr-2" id="api-key-local" autocomplete="off" placeholder="only needed if a key is set on the device">
                 <button class="btn btn-secondary btn-sm" onclick="AlpacaApp.setLocalApiKey()">Use</button>
                 <span class="small ml-2" id="api-key-msg"></span>
+                <div class="btn-group btn-group-sm ml-auto" role="group" id="lang-switch" data-no-i18n aria-label="Language">
+                    <button type="button" class="btn btn-outline-secondary" data-lang="en">EN</button>
+                    <button type="button" class="btn btn-outline-secondary" data-lang="es">ES</button>
+                </div>
             </div>
             <ul class="nav nav-tabs card-header-tabs" id="main-tabs">
                 <li class="nav-item"><a class="nav-link active" data-toggle="tab" href="#tab-status">Status</a></li>
@@ -75,7 +80,7 @@
                 <!-- DEVICES TAB (Alpaca device config via jsonFormer) -->
                 <div class="tab-pane fade" id="tab-devices">
                     <ul id="device-links" class="nav nav-tabs mb-3"></ul>
-                    <div id="device-form-container"></div>
+                    <div id="device-form-container" class="tab-content"></div>
                     <button type="button" class="btn btn-primary btn-sm" id="device-refresh">Refresh</button>
                     <button type="button" class="btn btn-primary btn-sm" id="device-update">Update</button>
                     <button type="button" class="btn btn-primary btn-sm" id="device-save">Save</button>
@@ -173,13 +178,13 @@
                     <p class="text-muted small">Driver type and pin changes require a reboot to take effect. Timing values are hot-reloadable.</p>
 
                     <h6>Live Status</h6>
-                    <div id="dome-status" class="mb-3 p-2" style="background:#1f2a3a;border-radius:4px;">
-                        <div>Shutter: <strong><span id="dome-state">--</span></strong></div>
+                    <div id="dome-status" class="mb-3 p-2" style="background:#1f2a3a;color:#e8eef5;border-radius:4px;">
+                        <div>Shutter: <strong><span id="dome-state" data-no-i18n>--</span></strong></div>
                         <div>Endstop Open: <strong><span id="dome-eo">--</span></strong> &nbsp; Endstop Closed: <strong><span id="dome-ec">--</span></strong></div>
-                        <div>Reason: <span id="dome-reason">--</span></div>
-                        <div>Driver: <span id="dome-drvname">--</span> &nbsp; Fault: <span id="dome-fault">--</span></div>
-                        <div>Error cause: <span id="dome-cause">--</span> &nbsp; Effective safety: <span id="dome-effsafe">--</span> (age <span id="dome-safeage">--</span> ms)</div>
-                        <div id="dome-alarm-row" style="display:none;color:#ff6b6b;"><strong>ALARM:</strong> <span id="dome-alarm">--</span></div>
+                        <div>Reason: <span id="dome-reason" data-no-i18n>--</span></div>
+                        <div>Driver: <span id="dome-drvname" data-no-i18n>--</span> &nbsp; Fault: <span id="dome-fault" data-no-i18n>--</span></div>
+                        <div>Error cause: <span id="dome-cause" data-no-i18n>--</span> &nbsp; Effective safety: <span id="dome-effsafe" data-no-i18n>--</span> (age <span id="dome-safeage">--</span> ms)</div>
+                        <div id="dome-alarm-row" style="display:none;color:#ff6b6b;"><strong>ALARM:</strong> <span id="dome-alarm" data-no-i18n>--</span></div>
                     </div>
                     <div class="mb-3">
                         <button class="btn btn-success btn-sm" onclick="AlpacaApp.domeOpen()">Open</button>

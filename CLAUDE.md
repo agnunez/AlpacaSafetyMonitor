@@ -6,16 +6,15 @@ ESP32 (DoitWiFi-32 DevKit) firmware: ASCOM Alpaca SafetyMonitor + ObservingCondi
 
 ```
 pio run                            # compile (default env esp32dev; the native env is only for tests)
-pio run -t upload                  # flash firmware
-pio run -t uploadfs                # flash SPIFFS web UI (data/)
+pio run -t upload                  # flash firmware (includes the web UI; no uploadfs needed)
 pio device monitor                  # 115200 baud
-pio test -e native                  # host unit tests (179 cases, no hardware)
+pio test -e native                  # host unit tests (180 cases, no hardware)
 ```
 
 `pio` may not be on PATH on Windows: `~/.platformio/penv/Scripts/pio.exe`.
 
-- **Platform pin:** `espressif32@6.4.0` (Arduino core 2.0.x, IDF 4.4). Do not unpin: newer pioarduino/Arduino 3.x breaks the async web server stack (the unpinned platform previously pulled Arduino 3.x and broke ESPAsyncWebServer). The libraries are pinned too: ESP32Async/ESPAsyncWebServer 3.6.0 and AsyncTCP 3.3.2 (the maintained fork; the old me-no-dev repo is unmaintained), ArduinoJson 6.21.5, Adafruit libs, PubSubClient 2.8.
-- Partition table `partitions.csv`: two 1.5 MB OTA slots, 320 KB SPIFFS, 20 KB NVS.
+- **Platform pin:** `espressif32@6.4.0` (Arduino core 2.0.x, IDF 4.4). Do not unpin: newer pioarduino/Arduino 3.x breaks the async web server stack (the unpinned platform previously pulled Arduino 3.x and broke ESPAsyncWebServer). The libraries are pinned too: ESP32Async/ESPAsyncWebServer 3.12.1 and AsyncTCP 3.6.1 (3.6.0 had published advisories; Arduino core 2.0.x is still required) (the maintained fork; the old me-no-dev repo is unmaintained), ArduinoJson 6.21.5, Adafruit libs, PubSubClient 2.8.
+- Partition table `partitions.csv`: two 1.5 MB OTA slots, 320 KB SPIFFS (config files only, no UI), 20 KB NVS.
 - `FW_VERSION` lives only in `include/version.h`.
 
 ## Structure
@@ -24,7 +23,7 @@ pio test -e native                  # host unit tests (179 cases, no hardware)
 - `lib/RoofCore` (state machine, supervisor, `IRoofDriver`, `IRoofIO`), `lib/SafetyCore`, `lib/SensorCore`, `lib/SettingsCore` (types, validator, migration, sanitiser, auth throttle), `lib/AlpacaCore` (response builder, error numbers, parsing) - **pure C++14, no Arduino, native tests**.
 - `lib/AlpacaServerESP32` - Async HTTP/UDP Alpaca server, `AlpacaDevice` base and device-type bases (`AlpacaDome`, `AlpacaSafetyMonitor`, `AlpacaObservingConditions`). Excluded from the native env.
 - `src/` - Arduino layer: `main.cpp` (wiring, REST routes, loop), `DomeController` (roof task) + `HBridgeDriver` / `GateLevelDriver` / `NullRoofDriver` / `ArduinoRoofIO`, `SafetyEngine`, `SensorManager` / `SensorBase` / `BME280Sensor` / `MLX90614Sensor` / `TSL2591Sensor`, `SettingsManager`, `WiFiManager`, `MqttClient`, `OTAHandler`, `ApiAuth`, `*Device` (Alpaca implementations).
-- `data/www/` web UI (jQuery + Bootstrap, tabs: Status, WiFi, Devices, Hardware, Safety, Dome, MQTT, OTA, Backup). `test/test_*` Unity suites.
+- `web/` web UI (jQuery + Bootstrap, tabs: Status, WiFi, Devices, Hardware, Safety, Dome, MQTT, OTA, Backup), EMBEDDED in the firmware: `scripts/web_assets.py` (pre-script) gzips it into a generated header in the build dir and `src/WebUi.cpp` serves it from flash (exact paths, gzip, ETag/304, no-cache). Never serve the UI from SPIFFS. UI changes need a firmware rebuild/flash. `test/test_*` Unity suites.
 
 ## Architecture
 
@@ -58,7 +57,7 @@ Top-level instances in `main.cpp` receive their dependencies by reference.
 ## Key endpoints
 
 - Web UI: `GET /setup` (`/` redirects there). Setup AP: SSID = hostname, `http://192.168.4.1/setup`.
-- REST (see README for the full table and auth): `/api/hardware`, `/api/safety`, `/api/safety/state`, `/api/dome` (GET live state, POST settings + `safety_override`), `POST /api/dome/{open,close,abort,clear_error}` (auth, JSON result), `/api/mqtt`, `/api/sensors/health`, `/api/settings/export|import`, `/api/wifi/{scan,status,networks,connect,ap}`, `/api/ota/{version,upload,fs}`.
+- REST (see README for the full table and auth): `/api/hardware`, `/api/safety`, `/api/safety/state`, `/api/dome` (GET live state, POST settings + `safety_override`), `POST /api/dome/{open,close,abort,clear_error}` (auth, JSON result), `/api/mqtt`, `/api/sensors/health`, `GET /api/system` (uptime/heap diagnostics, no auth), `/api/settings/export|import`, `/api/wifi/{scan,status,networks,connect,ap}`, `/api/ota/{version,upload,fs}`.
 - Alpaca: UDP discovery 32227; `/management/*`; `/api/v1/{safetymonitor,observingconditions,dome}/0/*`; `/setup/v1/<type>/0/setup`; `PUT /management/v1/server/save`.
 - Auth: optional API key, header `X-Api-Key` (or `apikey` parameter); no key set = open. Alpaca device members are intentionally unauthenticated.
 
@@ -68,4 +67,4 @@ Back-ends: `driver_type` 0 None (roof stays in Error "unconfigured"), 1 BTS7960 
 
 ## Status
 
-Not yet validated on hardware or with ASCOM ConformU. Do not claim otherwise in docs.
+Not validated with roof hardware or sensors. ConformU 4.0 on a bare board (no sensors, driver None): SafetyMonitor and Dome 0 issues, Alpaca protocol clean for all three; ObservingConditions issues are only "no reading" (no sensors). Do not claim more in docs. Web UI load test (6 parallel connections, 270 requests): 0 failures after embedding.

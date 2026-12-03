@@ -223,7 +223,7 @@ void SafetyEngine::statusJson(JsonObject& root) const
     root[F("humidity_safe")]    = _metricSafe[METRIC_HUMIDITY];
     root[F("dew_margin_safe")]  = _metricSafe[METRIC_DEW_MARGIN];
 
-    // Detailed per-metric status keyed by name (matches what data/www/js/app.js iterates).
+    // Detailed per-metric status keyed by name (matches what web/js/app.js iterates).
     // "value" is omitted when unavailable.
     JsonObject metrics = root.createNestedObject(F("metrics"));
     for (uint8_t i = 0; i < METRIC_COUNT; i++) {

@@ -29,15 +29,15 @@ var AlpacaApp = (function () {
 
     $(document).ajaxError(function (ev, xhr) {
         if (xhr && xhr.status === 401) {
-            $("#api-key-msg").text("API key required or wrong - enter it above").css("color", "#ff8080");
+            $("#api-key-msg").text(I18N.t("API key required or wrong - enter it above")).css("color", "#ff8080");
         } else if (xhr && xhr.status === 429) {
-            $("#api-key-msg").text("Too many failed attempts - authentication is locked for about 30 s").css("color", "#ff8080");
+            $("#api-key-msg").text(I18N.t("Too many failed attempts - authentication is locked for about 30 s")).css("color", "#ff8080");
         }
     });
 
     function setLocalApiKey() {
         storeApiKey($("#api-key-local").val());
-        $("#api-key-msg").text(getApiKey() ? "key stored in this browser" : "key cleared").css("color", "");
+        $("#api-key-msg").text(I18N.t(getApiKey() ? "key stored in this browser" : "key cleared")).css("color", "");
     }
 
     /* ── helpers ─────────────────────────────────────────────── */
@@ -45,17 +45,17 @@ var AlpacaApp = (function () {
     // Human readable error of a failed request. Handles the 400 validation answer
     // {"error":"validation failed","fields":[{"field":..,"message":..}]} and the 429 lockout.
     function errText(xhr, fallback) {
-        if (xhr && xhr.status === 429) return "Too many failed authentication attempts - wait about 30 s and retry";
+        if (xhr && xhr.status === 429) return I18N.t("Too many failed authentication attempts - wait about 30 s and retry");
         try {
             var j = JSON.parse(xhr.responseText);
             if (j && j.fields && j.fields.length) {
                 var parts = [];
                 $.each(j.fields, function (i, f) { parts.push(String(f.field) + ": " + String(f.message)); });
-                return String(j.error || "validation failed") + " - " + parts.join("; ");
+                return String(j.error || I18N.t("validation failed")) + " - " + parts.join("; ");
             }
             if (j && j.error) return String(j.error);
         } catch (e) { }
-        return fallback;
+        return I18N.t(fallback);
     }
 
     // Warning banner: no API key configured / config.json was unreadable at boot
@@ -64,16 +64,16 @@ var AlpacaApp = (function () {
             var $b = $("#sec-banner").empty();
             if (!d.api_key_set) {
                 $b.append($('<div class="alert alert-warning py-1 small"></div>').text(
-                    "No API key is configured: anyone on the network can change settings, flash firmware and operate the roof. Set one in the Hardware tab."));
+                    I18N.t("No API key is configured: anyone on the network can change settings, flash firmware and operate the roof. Set one in the Hardware tab.")));
             }
             if (d.config_sanitized && d.config_sanitized.length) {
                 $b.append($('<div class="alert alert-warning py-1 small"></div>').text(
-                    "Invalid stored values were replaced by defaults at boot: " + d.config_sanitized.join(", ") +
-                    ". Review these settings."));
+                    I18N.t("Invalid stored values were replaced by defaults at boot: {list}. Review these settings.",
+                        { list: d.config_sanitized.join(", ") })));
             }
             if (d.config_recovered) {
                 $b.append($('<div class="alert alert-danger py-1 small"></div>').text(
-                    "The stored configuration could not be read and the defaults are in use. The damaged file was kept as /config.bad.json. Review all settings (or import a backup)."));
+                    I18N.t("The stored configuration could not be read and the defaults are in use. The damaged file was kept as /config.bad.json. Review all settings (or import a backup).")));
             }
         });
     }
@@ -97,27 +97,49 @@ var AlpacaApp = (function () {
         });
     }
 
+    // Alerts go into their own slot at the top of the target and never replace its content
+    // (the targets are often the forms themselves: replacing them wiped the inputs on save).
+    function alertSlot(sel, cls) {
+        var $t = $(sel);
+        var $slot = $t.children(".ui-alert");
+        if (!$slot.length) $slot = $('<div class="ui-alert alert py-1 small"></div>').prependTo($t);
+        return $slot.attr("class", "ui-alert alert py-1 small alert-" + (cls || "info"));
+    }
+
     // Static (developer written) markup only; use showAlertText for anything from the device
     function showAlert(sel, msg, cls) {
-        cls = cls || "info";
-        $(sel).html('<div class="alert alert-' + cls + ' py-1 small">' + msg + '</div>');
+        alertSlot(sel, cls).removeAttr("data-no-i18n").html(esc(I18N.t(msg)));
     }
 
     // Same as showAlert but the message is inserted as plain text (use for server strings)
+    // (callers pass I18N.t() results or server strings: the slot is excluded from the translator)
     function showAlertText(sel, msg, cls) {
-        cls = cls || "info";
-        var $d = $('<div class="alert py-1 small"></div>').addClass("alert-" + cls).text(msg);
-        $(sel).empty().append($d);
+        alertSlot(sel, cls).attr("data-no-i18n", "").text(msg);
+    }
+
+    // Device-provided value: never run through the translator
+    function dv(v) {
+        return '<span data-no-i18n>' + esc(v) + '</span>';
+    }
+
+    // Table cell with device-provided text
+    function dtd(v) {
+        return $("<td></td>").attr("data-no-i18n", "").text(v);
+    }
+
+    // <p> with a (translated) status message
+    function msgP(text) {
+        return '<p class="text-muted small">' + esc(I18N.t(text)) + '</p>';
     }
 
     function badge(ok, label) {
         var cls = ok ? "badge-success" : "badge-danger";
-        return '<span class="badge ' + cls + '">' + esc(label) + '</span>';
+        return '<span class="badge ' + cls + '">' + esc(I18N.t(label)) + '</span>';
     }
 
     function healthBadge(h) {
         var map = { OK: "badge-success", DEGRADED: "badge-warning", FAILED: "badge-danger" };
-        return '<span class="badge ' + (map[h] || "badge-secondary") + '">' + esc(h) + '</span>';
+        return '<span class="badge ' + (map[h] || "badge-secondary") + '">' + esc(I18N.t(h)) + '</span>';
     }
 
     /* ── STATUS TAB ──────────────────────────────────────────── */
@@ -134,14 +156,14 @@ var AlpacaApp = (function () {
             var $b = $("<tbody></tbody>");
             $.each(d.sensors || [], function (i, s) {
                 var $tr = $("<tr></tr>");
-                $tr.append($("<td></td>").text(s.name));
+                $tr.append(dtd(s.name));
                 $tr.append($("<td></td>").html(healthBadge(String(s.health).replace(/[^A-Z]/g, ""))));
-                $tr.append($("<td></td>").text(s.age_ms === null || s.age_ms === undefined ? "N/A" : (s.age_ms / 1000).toFixed(0) + " s"));
+                $tr.append($("<td></td>").text(s.age_ms === null || s.age_ms === undefined ? I18N.t("N/A") : (s.age_ms / 1000).toFixed(0) + " s"));
                 var parts = [];
                 $.each(s.values || {}, function (k, v) {
-                    parts.push(k + "=" + (v === null || v === undefined ? "N/A" : Number(v).toFixed(k === "sky_brightness" ? 4 : 2)));
+                    parts.push(k + "=" + (v === null || v === undefined ? I18N.t("N/A") : Number(v).toFixed(k === "sky_brightness" ? 4 : 2)));
                 });
-                $tr.append($("<td></td>").text(parts.join("  ")));
+                $tr.append(dtd(parts.join("  ")));
                 $b.append($tr);
             });
             $t.append($b);
@@ -158,13 +180,13 @@ var AlpacaApp = (function () {
             html += '<tr><td><strong>Effective safety</strong></td><td>' +
                 badge(eff === "safe", eff === "safe" ? "SAFE" : (eff === "unknown" ? "UNKNOWN" : "UNSAFE")) + '</td></tr>';
             html += '<tr><td><strong>Verdict</strong></td><td>' + badge(!!d.is_safe, d.is_safe ? "SAFE" : "UNSAFE") +
-                ' <small>' + esc(d.verdict || "") + '</small></td></tr>';
-            html += '<tr><td><strong>State</strong></td><td>' + esc(d.state || "—") + '</td></tr>';
+                ' <small>' + dv(d.verdict || "") + '</small></td></tr>';
+            html += '<tr><td><strong>State</strong></td><td>' + dv(d.state || "—") + '</td></tr>';
             if (d.metrics) {
                 $.each(d.metrics, function (name, m) {
-                    html += '<tr><td>' + esc(name) + '</td><td>' +
+                    html += '<tr><td>' + dv(name) + '</td><td>' +
                         badge(m.safe, m.safe ? "safe" : "unsafe") +
-                        ' <small>val=' + (typeof m.value === "number" ? m.value.toFixed(2) : "N/A") + '</small></td></tr>';
+                        ' <small>' + esc(I18N.t("val={v}", { v: typeof m.value === "number" ? m.value.toFixed(2) : I18N.t("N/A") })) + '</small></td></tr>';
                 });
             }
             html += '</table>';
@@ -179,8 +201,8 @@ var AlpacaApp = (function () {
     function loadWifiStatus() {
         api("GET", "/api/wifi/status").done(function (d) {
             var html = '<table class="table table-sm table-bordered">';
-            html += '<tr><td>Mode</td><td>' + esc(d.state || "?") + '</td></tr>';
-            html += '<tr><td>SSID</td><td>' + esc(d.ssid || "—") + '</td></tr>';
+            html += '<tr><td>Mode</td><td>' + dv(d.state || "?") + '</td></tr>';
+            html += '<tr><td>SSID</td><td>' + dv(d.ssid || "—") + '</td></tr>';
             html += '<tr><td>IP</td><td>' + esc(d.ip || "—") + '</td></tr>';
             html += '<tr><td>RSSI</td><td>' + (d.rssi !== undefined ? esc(d.rssi) + " dBm" : "—") + '</td></tr>';
             html += '</table>';
@@ -195,7 +217,7 @@ var AlpacaApp = (function () {
             // Endpoint returns a bare array
             var networks = Array.isArray(d) ? d : (d.networks || []);
             if (networks.length === 0) {
-                $("#wifi-networks").html('<p class="text-muted small">No stored networks.</p>');
+                $("#wifi-networks").html(msgP("No stored networks."));
                 return;
             }
             _storedNetworks = networks;
@@ -204,8 +226,8 @@ var AlpacaApp = (function () {
             var $b = $("<tbody></tbody>");
             $.each(networks, function (i, n) {
                 var $tr = $("<tr></tr>");
-                $tr.append($("<td></td>").text(n.ssid));
-                $tr.append($("<td></td>").text(n.priority));
+                $tr.append(dtd(n.ssid));
+                $tr.append(dtd(n.priority));
                 var $btn = $('<button class="btn btn-danger btn-sm py-0">Del</button>');
                 $btn.on("click", function () { deleteWifi(i); });
                 $tr.append($("<td></td>").append($btn));
@@ -217,7 +239,7 @@ var AlpacaApp = (function () {
     }
 
     function scanWifi() {
-        $("#wifi-scan").html('<p class="text-muted small">Scanning...</p>');
+        $("#wifi-scan").html(msgP("Scanning..."));
         // Kick off async scan, then poll for results
         api("GET", "/api/wifi/scan").done(function (d) {
             if (d.scanning) {
@@ -227,7 +249,7 @@ var AlpacaApp = (function () {
                     pollCount++;
                     if (pollCount > 20) { // max ~10s
                         clearInterval(pollInterval);
-                        $("#wifi-scan").html('<p class="text-muted small">Scan timed out. Try again.</p>');
+                        $("#wifi-scan").html(msgP("Scan timed out. Try again."));
                         return;
                     }
                     api("GET", "/api/wifi/scan").done(function (r) {
@@ -250,7 +272,7 @@ var AlpacaApp = (function () {
 
     function renderScanResults(networks) {
         if (networks.length === 0) {
-            $("#wifi-scan").html('<p class="text-muted small">No networks found.</p>');
+            $("#wifi-scan").html(msgP("No networks found."));
             return;
         }
         var $t = $('<table class="table table-sm table-bordered"></table>');
@@ -258,9 +280,9 @@ var AlpacaApp = (function () {
         var $b = $("<tbody></tbody>");
         $.each(networks, function (i, n) {
             var $tr = $("<tr></tr>");
-            $tr.append($("<td></td>").text(n.ssid));
-            $tr.append($("<td></td>").text(n.rssi));
-            $tr.append($("<td></td>").text(n.open ? "Open" : "Yes"));
+            $tr.append(dtd(n.ssid));
+            $tr.append(dtd(n.rssi));
+            $tr.append($("<td></td>").attr("data-no-i18n", "").text(I18N.t(n.open ? "net::Open" : "Yes")));
             var $btn = $('<button class="btn btn-primary btn-sm py-0">Select</button>');
             $btn.on("click", function () { $("#wifi-ssid").val(n.ssid); });
             $tr.append($("<td></td>").append($btn));
@@ -273,9 +295,9 @@ var AlpacaApp = (function () {
     function connectWifi() {
         var ssid = $("#wifi-ssid").val().trim();
         var pass = $("#wifi-pass").val();
-        if (!ssid) { alert("Enter SSID"); return; }
+        if (!ssid) { alert(I18N.t("Enter SSID")); return; }
         api("POST", "/api/wifi/connect", { ssid: ssid, password: pass }).done(function (d) {
-            showAlertText("#wifi-scan", "Connecting to " + ssid + "...", "success");
+            showAlertText("#wifi-scan", I18N.t("Connecting to {ssid}...", { ssid: ssid }), "success");
             setTimeout(function () { loadWifiStatus(); loadWifiNetworks(); }, 5000);
         }).fail(function (xhr) {
             showAlertText("#wifi-scan", errText(xhr, "Connect request failed"), "danger");
@@ -315,7 +337,7 @@ var AlpacaApp = (function () {
                 var id = "dev-" + devKey(dev.DeviceType) + "-" + devKey(dev.DeviceNumber);
                 if (i === 0) firstId = id;
                 links += '<li class="nav-item"><a class="nav-link' + (i === 0 ? " active" : "") +
-                    '" data-toggle="tab" href="#' + id + '">' +
+                    '" data-toggle="tab" data-no-i18n href="#' + id + '">' +
                     esc(dev.DeviceName) + ' (' + esc(dev.DeviceType) + ')' + '</a></li>';
             });
             $("#device-links").html(links);
@@ -336,7 +358,7 @@ var AlpacaApp = (function () {
                 var url = "/api/v1/" + dev.DeviceType.toLowerCase() + "/" +
                     dev.DeviceNumber + "/jsondata";
                 api("GET", url).done(function (schema) {
-                    $("#" + id + " .jf-container").jsonFormer(schema);
+                    $("#" + id + " .jf-container").jsonFormer({ title: dev.DeviceName, jsonObject: schema });
                 });
             });
         });
@@ -348,7 +370,7 @@ var AlpacaApp = (function () {
             var pane = $("#device-form-container .tab-pane.active");
             var type = pane.data("device-type");
             var num = pane.data("device-number");
-            var data = pane.find(".jf-container").jsonFormer("value");
+            var data = pane.find(".jf-container").jsonFormer("formData");
             var url = "/api/v1/" + type.toLowerCase() + "/" + num + "/jsondata";
             api("PUT", url, data).done(function () {
                 showAlert("#device-form-container", "Updated (not saved to flash)", "success");
@@ -416,9 +438,9 @@ var AlpacaApp = (function () {
         api("POST", "/api/hardware", data).done(function (r) {
             if (clearKey) { storeApiKey(""); $("#api-key-local").val(""); }
             else if (newKey) { storeApiKey(newKey); $("#api-key-local").val(newKey); }
-            showAlertText("#hw-form", (r && r.reboot_required)
+            showAlertText("#hw-form", I18N.t((r && r.reboot_required)
                 ? "Hardware settings saved. Reboot required for hostname / TSL2591 changes."
-                : "Hardware settings saved.", (r && r.reboot_required) ? "warning" : "success");
+                : "Hardware settings saved."), (r && r.reboot_required) ? "warning" : "success");
             loadHardware();
             loadBanner();
         }).fail(function (xhr) {
@@ -570,14 +592,14 @@ var AlpacaApp = (function () {
         var names = ["Open", "Closed", "Opening", "Closing", "Error"];
         var s = (typeof d.shutter_status === "number") ? d.shutter_status : -1;
         var name = (s >= 0 && s <= 4) ? names[s] : (d.shutter_name || "Unknown");
-        $("#dome-state").text(name);
+        $("#dome-state").text(I18N.t("state::" + name));
         $("#dome-clear-error").toggle(s === 4);
         $("#dome-reason").text(d.shutter_reason || "");
         $("#dome-drvname").text(d.driver_name || "");
         var faults = ["none", "overcurrent", "sense saturated", "unconfigured"];
-        $("#dome-fault").text(faults[d.driver_fault] || "");
+        $("#dome-fault").text(faults[d.driver_fault] ? I18N.t(faults[d.driver_fault]) : "");
         $("#dome-cause").text(d.error_cause || "");
-        $("#dome-effsafe").text(d.effective_safety || "");
+        $("#dome-effsafe").text(d.effective_safety ? I18N.t(d.effective_safety) : "");
         $("#dome-safeage").text((typeof d.safety_age_ms === "number") ? d.safety_age_ms : "");
         $("#dome-alarm").text(d.alarm_reason || "");
         $("#dome-alarm-row").toggle(!!d.alarm);
@@ -647,7 +669,7 @@ var AlpacaApp = (function () {
     // The JSON answer {"success","result","error"} is shown as plain text.
     function domeCommand(route, okText, cls) {
         api("POST", "/api/dome/" + route).done(function (r) {
-            showAlertText("#dome-form", okText + (r && r.result ? " (" + r.result + ")" : ""), cls);
+            showAlertText("#dome-form", I18N.t(okText) + (r && r.result ? " (" + r.result + ")" : ""), cls);
             refreshDomeStatus();
         }).fail(function (xhr) {
             showAlertText("#dome-form", errText(xhr, "Command failed") +
@@ -716,21 +738,21 @@ var AlpacaApp = (function () {
 
     function loadVersion() {
         api("GET", "/api/ota/version").done(function (d) {
-            $("#ota-version").text(d.version || "unknown");
+            $("#ota-version").attr("data-no-i18n", "").text(d.version || I18N.t("unknown"));
         });
     }
 
     // Shared upload for the firmware (/api/ota/upload) and the filesystem image (/api/ota/fs)
     function uploadImage(url, fileId, md5Id, field, what) {
         var fileInput = document.getElementById(fileId);
-        if (!fileInput.files.length) { alert("Select a .bin file first"); return; }
+        if (!fileInput.files.length) { alert(I18N.t("Select a .bin file first")); return; }
 
         var file = fileInput.files[0];
-        if (!file.name.endsWith(".bin")) { alert("File must be a .bin image"); return; }
+        if (!file.name.endsWith(".bin")) { alert(I18N.t("File must be a .bin image")); return; }
         var md5 = ($("#" + md5Id).val() || "").trim();
-        if (md5 && !/^[0-9a-fA-F]{32}$/.test(md5)) { alert("MD5 must be 32 hex characters (or empty)"); return; }
+        if (md5 && !/^[0-9a-fA-F]{32}$/.test(md5)) { alert(I18N.t("MD5 must be 32 hex characters (or empty)")); return; }
         if (field === "filesystem" &&
-            !confirm("The filesystem image is replaced. Settings (config.json, Alpaca names) are preserved and restored automatically; WiFi, API key and passwords are in NVS. Continue?")) return;
+            !confirm(I18N.t("The filesystem image is replaced. Settings (config.json, Alpaca names) are preserved and restored automatically; WiFi, API key and passwords are in NVS. Continue?"))) return;
 
         var formData = new FormData();
         formData.append(field, file);
@@ -766,7 +788,7 @@ var AlpacaApp = (function () {
             },
             success: function (d) {
                 $progress.css("width", "100%").text("100%");
-                showAlertText("#ota-status", what + " uploaded. Rebooting...", "success");
+                showAlertText("#ota-status", I18N.t(field === "firmware" ? "Firmware uploaded. Rebooting..." : "Filesystem image uploaded. Rebooting..."), "success");
                 setTimeout(function () { location.reload(); }, 12000);
             },
             error: function (xhr) {
@@ -805,11 +827,11 @@ var AlpacaApp = (function () {
                 document.body.removeChild(a);
                 window.URL.revokeObjectURL(url);
             } else if (xhr.status === 401) {
-                $("#api-key-msg").text("API key required or wrong - enter it above").css("color", "#ff8080");
+                $("#api-key-msg").text(I18N.t("API key required or wrong - enter it above")).css("color", "#ff8080");
             } else if (xhr.status === 429) {
-                $("#api-key-msg").text("Too many failed attempts - authentication is locked for about 30 s").css("color", "#ff8080");
+                $("#api-key-msg").text(I18N.t("Too many failed attempts - authentication is locked for about 30 s")).css("color", "#ff8080");
             } else {
-                showAlert("#backup-status", "Export failed (HTTP " + xhr.status + ")", "danger");
+                showAlertText("#backup-status", I18N.t("Export failed (HTTP {code})", { code: xhr.status }), "danger");
             }
         };
         xhr.onerror = function () { showAlert("#backup-status", "Export failed", "danger"); };
@@ -818,7 +840,7 @@ var AlpacaApp = (function () {
 
     function importSettings() {
         var fileInput = document.getElementById("import-file");
-        if (!fileInput.files.length) { alert("Select a JSON file first"); return; }
+        if (!fileInput.files.length) { alert(I18N.t("Select a JSON file first")); return; }
 
         var reader = new FileReader();
         reader.onload = function (e) {
@@ -830,15 +852,15 @@ var AlpacaApp = (function () {
             }
             api("POST", "/api/settings/import", json).done(function (d) {
                 if (d.success) {
-                    showAlertText("#backup-status", d.reboot_required
+                    showAlertText("#backup-status", I18N.t(d.reboot_required
                         ? "Settings imported. Reboot required for pin / driver / hostname changes."
-                        : "Settings imported successfully.", d.reboot_required ? "warning" : "success");
+                        : "Settings imported successfully."), d.reboot_required ? "warning" : "success");
                     loadBanner();
                 } else {
-                    showAlertText("#backup-status", "Import failed: " + (d.error || "unknown"), "danger");
+                    showAlertText("#backup-status", I18N.t("Import failed: {err}", { err: d.error || I18N.t("unknown") }), "danger");
                 }
             }).fail(function (xhr) {
-                showAlertText("#backup-status", "Import rejected (nothing was applied): " + errText(xhr, "request failed"), "danger");
+                showAlertText("#backup-status", I18N.t("Import rejected (nothing was applied): {err}", { err: errText(xhr, "request failed") }), "danger");
             });
         };
         reader.readAsText(fileInput.files[0]);
@@ -867,6 +889,15 @@ var AlpacaApp = (function () {
                 case "#tab-ota":     loadVersion(); break;
             }
         });
+
+        // Language switch: regenerate the texts that were composed in JS (no forms are reloaded)
+        I18N.onChange = function () {
+            var active = $("#main-tabs a.active").attr("href");
+            if (active === "#tab-status") refreshStatus();
+            else if (active === "#tab-wifi") { loadWifiStatus(); loadWifiNetworks(); }
+            else if (active === "#tab-dome") refreshDomeStatus();
+            loadBanner();
+        };
 
         initDeviceButtons();
         $("#api-key-local").val(getApiKey());

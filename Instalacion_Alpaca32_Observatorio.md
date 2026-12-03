@@ -1,6 +1,6 @@
 # Monitor de Seguridad Alpaca ESP32 para Observatorio
 
-## Manual de Usuario v2.1.0
+## Manual de Usuario v2.1.1
 
 ---
 
@@ -54,7 +54,7 @@ Esta nueva versión se distribuye sólo en binarios en el canal @AstroRastro de 
 - **ASCOM Alpaca**: tres dispositivos detectables por UDP: SafetyMonitor, Dome (techo) y ObservingConditions
 - **MQTT**: notificaciones remotas de seguridad, estado del techo y sensores, con "ultima voluntad" (online/offline)
 - **Seguridad de acceso**: clave de API opcional para cualquier cambio de configuracion, OTA y exportacion/importacion, con bloqueo temporal tras intentos fallidos
-- **Actualizacion OTA**: actualizar firmware y sistema de archivos por WiFi sin cable USB
+- **Actualizacion OTA**: actualizar el firmware (que incluye la interfaz web) por WiFi sin cable USB
 - **Respaldo/restauracion**: exportar e importar la configuracion como archivo JSON (sin secretos)
 
 ### 1.3 Arquitectura general del sistema
@@ -460,15 +460,16 @@ Pines usados con los valores de fabrica (el detalle por variante esta en la tabl
 
 ### 4.1 Archivos necesarios
 
-Para grabar el firmware necesita estos 5 archivos binarios (incluidos en la distribucion):
+Para grabar el firmware necesita estos 4 archivos binarios (incluidos en la distribucion):
 
 | Archivo          | Descripcion                                 | Tamano aprox. |
 | ---------------- | ------------------------------------------- | ------------- |
 | `bootloader.bin` | Cargador de arranque del ESP32              | ~17 KB        |
 | `partitions.bin` | Tabla de particiones de la flash            | ~3 KB         |
 | `boot_app0.bin`  | Selector de particion OTA                   | ~8 KB         |
-| `firmware.bin`   | Firmware principal del monitor de seguridad | ~1 MB         |
-| `spiffs.bin`     | Interfaz web (HTML, JavaScript, CSS)        | variable      |
+| `firmware.bin`   | Firmware principal del monitor de seguridad (incluye la interfaz web) | ~1 MB         |
+
+> **Nota**: la interfaz web (HTML, JavaScript, CSS) va **dentro de `firmware.bin`**. Ya no existe un archivo `spiffs.bin` ni hay que grabar una imagen del sistema de archivos. Si su distribucion todavia incluye un `spiffs.bin` (version antigua), **no lo grabe**.
 
 ### 4.2 Instalacion del driver USB
 
@@ -528,8 +529,7 @@ Esta tabla es **critica**. Cada archivo debe grabarse en la direccion exacta ind
 | 1   | `bootloader.bin` | `0x1000`        | Cargador de arranque  |
 | 2   | `partitions.bin` | `0x8000`        | Tabla de particiones  |
 | 3   | `boot_app0.bin`  | `0xE000`        | Selector OTA          |
-| 4   | `firmware.bin`   | `0x10000`       | Firmware principal    |
-| 5   | `spiffs.bin`     | `0x310000`      | Interfaz web (SPIFFS) |
+| 4   | `firmware.bin`   | `0x10000`       | Firmware principal (incluye la interfaz web) |
 
 ### 4.6 Proceso de flasheo paso a paso
 
@@ -539,7 +539,7 @@ Esta tabla es **critica**. Cada archivo debe grabarse en la direccion exacta ind
    - Hacer clic en **"..."** para seleccionar el archivo
    - Escribir la **direccion** en el campo de la derecha
 
-2. Configurar las 5 filas segun la tabla de la seccion 4.5
+2. Configurar las 4 filas segun la tabla de la seccion 4.5
 
 3. Verificar que:
    
@@ -581,7 +581,7 @@ Para verificar que el firmware se grabo correctamente:
 4. Debe aparecer en la consola:
 
 ```
-# AlpacaESP32 Safety Monitor v2.1.0
+# AlpacaESP32 Safety Monitor v2.1.1
 # SettingsManager: No config file, using defaults
 # WiFiManager: No stored credentials, starting AP mode
 # WiFiManager: AP started, SSID: 'alpaca_esp32' (WPA2), IP: 192.168.4.1
@@ -597,18 +597,18 @@ Si ve este mensaje, el firmware esta correctamente instalado. Proceda a la secci
 | No aparece puerto COM            | Driver no instalado o cable incorrecto | Instalar driver (seccion 4.2), probar otro cable USB                             |
 | Flasheo muy lento                | Velocidad baja configurada             | Subir a 921600 baudios                                                           |
 | "Invalid head of packet"         | Cable USB defectuoso                   | Probar con otro cable                                                            |
-| El ESP32 no arranca tras flasheo | Direcciones incorrectas                | Verificar las 5 direcciones de la tabla 4.5                                      |
+| El ESP32 no arranca tras flasheo | Direcciones incorrectas                | Verificar las 4 direcciones de la tabla 4.5                                      |
 | "A fatal error occurred"         | Flash protegida o danada               | Probar: `Erase` primero (boton ERASE en la herramienta), luego flashear de nuevo |
 
 
 ### 4.9 Que se conserva al reflashear
 
-| Dato | Flasheo completo por cable (incluye `spiffs.bin`) | Actualizacion OTA (seccion 10) |
+| Dato | Flasheo por cable de los 4 archivos (sin borrar la flash) | Actualizacion OTA (seccion 10) |
 | ---- | ------------------------------------------------ | ------------------------------ |
-| Redes WiFi, clave de API (digest), contrasena MQTT, contrasena del AP, identidad del Dome (NVS) | Se conservan (la particion NVS no se escribe; solo la borra la opcion ERASE) | Se conservan |
-| Configuracion `/config.json` y nombres Alpaca `/settings.json` (SPIFFS) | **Se pierden** (la particion SPIFFS se sobrescribe): vuelven los valores de fabrica. Exporte un respaldo antes (seccion 11) | Se conservan (la OTA del sistema de archivos los guarda y los restaura) |
+| Redes WiFi, clave de API (digest), contrasena MQTT, contrasena del AP, identidad del Dome (NVS) | Se conservan (la particion NVS no se escribe; solo la borra la opcion ERASE / `erase_flash`) | Se conservan |
+| Configuracion `/config.json` y nombres Alpaca `/settings.json` (SPIFFS) | Se conservan: grabar los 4 archivos en sus direcciones no escribe la particion SPIFFS. **Solo se pierden con un borrado completo de la flash** (boton ERASE / `erase_flash`); entonces vuelven los valores de fabrica. Exporte un respaldo antes (seccion 11) | Se conservan |
 
-> **Importante**: tras un flasheo por cable con `spiffs.bin` la configuracion del techo vuelve a `driver_type = 0` (sin configurar). Reconfigure el driver en la pestana Dome o importe su respaldo.
+> **Importante**: si borra la flash por completo (ERASE / `erase_flash`) la configuracion del techo vuelve a `driver_type = 0` (sin configurar), ademas de perderse las redes WiFi y la clave de API (NVS). Reconfigure el driver en la pestana Dome o importe su respaldo. Con un flasheo normal de los 4 archivos esto no ocurre. Si la particion SPIFFS esta vacia o sin formatear, el firmware la formatea automaticamente en el primer arranque.
 
 ---
 
@@ -694,6 +694,8 @@ http://<IP_del_ESP32>/setup
 Por ejemplo: `http://192.168.1.167/setup`. Tambien funciona `http://<IP>/` (redirige a `/setup`).
 
 Vera la interfaz de configuracion con 9 pestanas. La seccion 6 describe cada pestana en detalle.
+
+**Idioma**: los botones **EN / ES** de la cabecera cambian el idioma de la interfaz (ingles / espanol). La eleccion se recuerda en ese navegador; la primera vez se usa el idioma del navegador. Los nombres de las pestanas y campos de este manual siguen la interfaz en ingles.
 
 ### 5.6 Uso del boton BOOT para forzar modo AP
 
@@ -1083,15 +1085,15 @@ Los topics y mensajes se describen en la seccion 9.
 
 ### 6.9 Pestana OTA (Actualizacion)
 
-Permite actualizar por WiFi sin cable USB tanto el **firmware** como el **sistema de archivos** (interfaz web). Ver la seccion 10 para el procedimiento completo.
+Permite actualizar por WiFi sin cable USB el **firmware**, que incluye la interfaz web. Ver la seccion 10 para el procedimiento completo.
 
 | Elemento | Descripcion |
 | -------- | ----------- |
-| Current Version | Version del firmware instalado (por ejemplo "2.1.0") |
+| Current Version | Version del firmware instalado (por ejemplo "2.1.1") |
 | Firmware image (firmware.bin) + MD5 (opcional) | Selector del `.bin` del firmware y, opcionalmente, su suma MD5 (32 caracteres hexadecimales) para verificar la integridad |
 | Upload & Flash firmware | Sube y graba el firmware |
-| Filesystem image (spiffs.bin) + MD5 (opcional) | Idem para la imagen del sistema de archivos |
-| Upload & Flash filesystem | Sube y graba el sistema de archivos. **La configuracion se conserva** |
+| Filesystem image + MD5 (opcional) | Uso avanzado/heredado: reemplaza la imagen SPIFFS. **No es necesario** para actualizar la interfaz web |
+| Upload & Flash filesystem | Sube y graba la imagen SPIFFS (heredado). **La configuracion se conserva** |
 | Barra de progreso y estado | Porcentaje de subida y resultado |
 
 > **ADVERTENCIA**: la OTA se **rechaza mientras el techo se esta moviendo**. Con el **kit de puerta**, el reinicio posterior a la actualizacion hace que el kit **cierre el techo** (seccion 7.10). No desconecte la alimentacion durante la actualizacion.
@@ -1665,17 +1667,17 @@ Puede comprobar la version actual en la pestana **OTA** de la interfaz web.
 8. El ESP32 se reiniciara automaticamente
 9. La pagina web se recargara tras unos 10 segundos
 10. Verifique la nueva version en la pestana OTA
-11. Si la version nueva incluye cambios en la interfaz web, repita el proceso con **Filesystem image** (`spiffs.bin`) y **Upload & Flash filesystem** (seccion 10.3)
+11. La interfaz web viene dentro de `firmware.bin`: no hace falta subir nada mas. Si ve la interfaz antigua, recargue la pagina (el navegador revalida la interfaz en cada carga)
 
 Si hay una clave de API configurada, introduzcala antes en el campo **API key (this browser)** de la parte superior de la interfaz.
 
-### 10.3 Actualizacion del sistema de archivos (interfaz web)
+### 10.3 Imagen del sistema de archivos (heredado, uso avanzado)
 
-La imagen del sistema de archivos (`spiffs.bin`, con la interfaz web) tambien se puede subir por OTA desde la misma pestana. Antes de sustituirlo, el firmware **guarda `/config.json` y `/settings.json` y los restaura** al terminar; las redes WiFi, la clave de API, las contrasenas y la identidad del Dome estan en NVS y no se tocan. Aun asi, exporte un respaldo antes. (Los archivos de configuracion de mas de 16 KB no se conservan; no es el caso normal.) La subida por OTA se rechaza mientras el techo se mueve.
+La interfaz web ya **no** esta en el sistema de archivos: se actualiza con `firmware.bin` (seccion 10.2) y **no es necesario** subir ninguna imagen del sistema de archivos. El endpoint `POST /api/ota/fs` y el apartado **Filesystem image** de la pestana OTA siguen existiendo solo como opcion avanzada: sustituyen la particion SPIFFS (que solo contiene `/config.json` y `/settings.json`). Antes de sustituirla, el firmware **guarda `/config.json` y `/settings.json` y los restaura** al terminar; las redes WiFi, la clave de API, las contrasenas y la identidad del Dome estan en NVS y no se tocan. Aun asi, exporte un respaldo antes. (Los archivos de configuracion de mas de 16 KB no se conservan; no es el caso normal.) La subida por OTA se rechaza mientras el techo se mueve.
 
 ### 10.4 Precauciones importantes
 
-- La imagen de firmware debe ser `firmware.bin`; la del sistema de archivos, `spiffs.bin`. Cada una se sube en su propio apartado
+- La imagen de firmware debe ser `firmware.bin` (incluye la interfaz web); en el apartado **Firmware image** de la pestana OTA
 - **No desconecte la alimentacion** durante la actualizacion
 - El ESP32 tiene **doble particion OTA** (app0 + app1): si la nueva version falla al arrancar, el sistema puede volver a la version anterior
 - Solo se admite **una actualizacion a la vez**; una segunda se rechaza con HTTP 409
@@ -1866,11 +1868,10 @@ Asegurese de mantener la estructura JSON valida (verificar con un validador onli
 
 | Causa probable | Solucion |
 | -------------- | -------- |
-| SPIFFS no fue grabado | Re-flashear `spiffs.bin` en la direccion 0x310000 (seccion 4) o subirlo por OTA |
-| SPIFFS corrupto | Re-flashear `spiffs.bin` |
+| Firmware incompleto o danado (la interfaz va dentro del firmware) | Re-flashear `firmware.bin` en la direccion 0x10000 (seccion 4) o subirlo por OTA (seccion 10) |
 | IP incorrecta | Verificar la IP en el monitor serial o usar mDNS: `http://alpaca-esp32.local/setup` |
-| Cache del navegador | Forzar recarga con Ctrl+Shift+R |
-| Interfaz antigua tras actualizar el firmware | Suba tambien `spiffs.bin` por OTA (seccion 10.3) |
+| Cache del navegador | Ya no suele ser necesario (el navegador revalida la interfaz en cada carga), pero Ctrl+Shift+R es inofensivo |
+| Interfaz antigua tras actualizar | Confirme que la version del firmware en la pestana OTA es la nueva; la interfaz se actualiza con `firmware.bin` (no hay `spiffs.bin`). Si no, repita la OTA o el flasheo del firmware |
 
 ### 12.6 El techo no actua
 
@@ -1878,7 +1879,7 @@ Asegurese de mantener la estructura JSON valida (verificar con un validador onli
 
 | Causa probable | Solucion |
 | -------------- | -------- |
-| Estado **Error** con causa `unconfigured` | `driver_type = 0` (valor de fabrica o tras reflashear `spiffs.bin`). En la pestana Dome elija el driver, confirme el cambio, guarde y **reinicie** |
+| Estado **Error** con causa `unconfigured` | `driver_type = 0` (valor de fabrica o tras un borrado completo de la flash). En la pestana Dome elija el driver, confirme el cambio, guarde y **reinicie** |
 | Pines incorrectos | Verificar en la pestana Dome que los pines coinciden con el cableado fisico (seccion 3.2) |
 | `openshutter` rechazado (InvalidOperation) | `IsSafe` es false (ver 12.10), el techo esta en fallo (ambos finales activos o PARO pulsado) o esta ocupado |
 | Polaridad de los finales de carrera mal configurada | Si ambos finales aparecen activos en reposo, el estado es Error "both endstops active". Compruebe *Endstop Active Low* (seccion 6.7): con NC a GND + pull-up debe estar **desmarcada** |
@@ -1975,7 +1976,7 @@ El monitor serial es la herramienta mas valiosa para diagnosticar problemas. Tod
 
 | Mensaje | Significado |
 | ------- | ----------- |
-| `# AlpacaESP32 Safety Monitor v2.1.0` | Firmware arrancado correctamente |
+| `# AlpacaESP32 Safety Monitor v2.1.1` | Firmware arrancado correctamente |
 | `# SettingsManager: Config loaded (schema v2)` | Configuracion cargada desde flash |
 | `# SettingsManager: config.json migrated to schema v2` | Migracion desde la v2.0 (seccion 16) |
 | `# SettingsManager: config.json unreadable -> kept as config.bad.json, using defaults` | Configuracion danada, arrancando con valores de fabrica |
@@ -2019,7 +2020,7 @@ Todos los endpoints aceptan y devuelven JSON (Content-Type: application/json), s
 | POST | `/api/settings/import` | **Si** | Importar configuracion desde JSON |
 | GET | `/api/ota/version` | No | Version actual del firmware |
 | POST | `/api/ota/upload` | **Si** | Subir y flashear firmware (multipart; cabecera opcional `X-Update-MD5`) |
-| POST | `/api/ota/fs` | **Si** | Subir y flashear el sistema de archivos (conserva `config.json` y `settings.json`) |
+| POST | `/api/ota/fs` | **Si** | Heredado/avanzado, no necesario para la interfaz: reemplaza la imagen SPIFFS (conserva `config.json` y `settings.json`) |
 | GET | `/api/wifi/scan` | No | Escanear redes WiFi (asincrono) |
 | GET | `/api/wifi/status` | No | Estado de la conexion WiFi |
 | GET | `/api/wifi/networks` | No | Redes WiFi almacenadas (sin contrasenas) |
@@ -2069,7 +2070,7 @@ Las rutas de `/api/` y `/management/` desconocidas devuelven HTTP 400 (convencio
 | otadata | data (ota) | 0xE000 | 8 KB | Selector de particion OTA |
 | app0 | app (ota_0) | 0x10000 | 1.5 MB | Firmware principal |
 | app1 | app (ota_1) | 0x190000 | 1.5 MB | Firmware de respaldo OTA |
-| spiffs | data (spiffs) | 0x310000 | 320 KB | Interfaz web y configuracion JSON |
+| spiffs | data (spiffs) | 0x310000 | 320 KB | Configuracion JSON (`/config.json`, `/settings.json`); no contiene la interfaz web |
 
 ### 14.2 Almacenamiento de configuracion
 
@@ -2078,11 +2079,11 @@ Las rutas de `/api/` y `/management/` desconocidas devuelven HTTP 400 (convencio
 | Redes WiFi (con contrasenas) | NVS | Preferences (wear-leveled) | Reinicios, OTA, flasheo del firmware |
 | Clave de API (solo hash SHA-256), contrasena MQTT, contrasena del AP | NVS | Preferences | Reinicios, OTA, flasheo del firmware |
 | Identidad del Dome (`unique_id`) y ultimo estado conocido | NVS | Preferences | Reinicios, OTA, flasheo del firmware |
-| Configuracion de la aplicacion (hardware, seguridad, dome, MQTT) **sin secretos** | SPIFFS `/config.json` (esquema 2) | ArduinoJson; guardado atomico (archivo temporal + verificacion + renombrado) | Reinicios, OTA (firmware y sistema de archivos). **No** el flasheo de `spiffs.bin` por cable |
+| Configuracion de la aplicacion (hardware, seguridad, dome, MQTT) **sin secretos** | SPIFFS `/config.json` (esquema 2) | ArduinoJson; guardado atomico (archivo temporal + verificacion + renombrado) | Reinicios, OTA y flasheo normal de los 4 archivos. Solo se pierde con un borrado completo de la flash (`erase_flash`) |
 | Nombres, descripciones y puertos Alpaca | SPIFFS `/settings.json` | ArduinoJson | Igual que `/config.json` |
-| Interfaz web | SPIFFS `/www/` | HTML/JS/CSS | Reinicios, OTA |
+| Interfaz web | Dentro de `firmware.bin` (flash de aplicacion, comprimida con gzip) | HTML/JS/CSS embebidos | Se actualiza con el firmware (OTA o cable) |
 
-> **Nota**: Los secretos en NVS sobreviven incluso al re-flashear el firmware, ya que la particion NVS no se borra. Para borrarlos completamente, use la opcion ERASE del Flash Download Tool.
+> **Nota**: Los secretos en NVS sobreviven incluso al re-flashear el firmware, ya que la particion NVS no se borra. Para borrarlos completamente (y la configuracion de SPIFFS), use la opcion ERASE del Flash Download Tool (`erase_flash` en esptool).
 
 ### 14.3 Sensores soportados
 
@@ -2190,7 +2191,7 @@ Si actualiza un dispositivo que ya funcionaba con la v2.0 (por OTA o por cable *
 
 > **Importante**: tras migrar, **exporte un respaldo** (seccion 11), **configure una clave de API**, **elija y pruebe el driver con el motor desconectado** y repase el checklist de la seccion 3.14.
 
-Si en cambio flashea `spiffs.bin` por cable, la configuracion de la aplicacion (SPIFFS) se pierde y el dispositivo arranca con valores de fabrica, conservando solo lo que hay en NVS (redes WiFi, clave de API, contrasena del AP, identidad del Dome).
+Si en cambio borra la flash por completo (ERASE / `erase_flash`), la configuracion de la aplicacion (SPIFFS) se pierde y el dispositivo arranca con valores de fabrica; tambien se pierde lo que hay en NVS (redes WiFi, clave de API, contrasena del AP, identidad del Dome). Un flasheo normal de los 4 archivos no borra ni SPIFFS ni NVS.
 
 ---
 
@@ -2198,10 +2199,11 @@ Si en cambio flashea `spiffs.bin` por cable, la configuracion de la aplicacion (
 
 | Version | Fecha | Cambios principales |
 | ------- | ----- | ------------------- |
+| v2.1.1 | 2026-12-03 | Interfaz web incluida en el firmware (ya no existe `spiffs.bin`; una sola actualizacion OTA de `firmware.bin` actualiza tambien la interfaz) y disponible en ingles y espanol; corregidas la pestana Devices (formularios de los tres dispositivos), la perdida del formulario al guardar y la carga incompleta de paginas; correcciones de conformidad ASCOM (IsSafe desconectado, parametros PUT sensibles a mayusculas, Dome sin driver); servidor web actualizado por avisos de seguridad; nuevo `GET /api/system` |
 | v2.1.0 | 2026-12-02 | Techo con dos drivers (puente H BTS7960/IBT-2 y kit de puerta de nivel), finales de carrera NC, pulsadores ABRIR/CERRAR/PARO y baliza; tarea y supervisor del techo con cierre automatico por nivel, reintentos, alarma y gracia de arranque; seguridad con **veto**, datos obsoletos = inseguro, tendencia de temperatura del cielo y limites de antiguedad configurables; dispositivo Alpaca **Dome** y conformidad ASCOM (SafetyMonitor 3, Dome 3, ObservingConditions 2); sensor opcional TSL2591 (SQM) con registro de sensores; almacenamiento v2 (`/config.json`, secretos en NVS), validacion central de la configuracion y migracion automatica desde la v2.0; clave de API con hash y bloqueo 429; OTA de firmware y sistema de archivos con MD5 y rechazo si el techo se mueve; WiFi no bloqueante con AP WPA2 y portal cautivo; MQTT con retencion, ultima voluntad (`status`) y `dome/state`; documentacion de hardware con esquemas |
 | v2.0.0 | 2026-05-03 | Version inicial documentada. Reescritura completa del firmware con interfaz web de 9 pestanas, logica de seguridad con histeresis y tendencias, soporte MQTT, OTA, backup/restore, portal cautivo WiFi, control de rele configurable |
 
 ---
 
-*Este manual corresponde al firmware AlpacaESP32 Safety Monitor v2.1.0*
+*Este manual corresponde al firmware AlpacaESP32 Safety Monitor v2.1.1*
 *Proyecto basado en ASCOM Alpaca para ESP32*

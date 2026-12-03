@@ -2,6 +2,40 @@
 
 All notable changes to AlpacaSafetyRoR. Version number: `include/version.h` (`FW_VERSION`).
 
+## 2.1.1 (2026-12-03)
+
+### Fixed
+
+- **Truncated web UI in the 2.1.0 bundle.** The 320 KB SPIFFS partition was full: `mkspiffs` silently truncated `setup.html` (the build still reported SUCCESS), so the shipped 2.1.0 bundle had a cut-off UI (Devices, MQTT, OTA and Backup tabs broken).
+- **Partial or hanging pages under concurrent requests.** With several simultaneous browser requests, SPIFFS file reads returned short or empty data, so pages loaded partially or hung.
+- **Devices tab was empty since v2.0.** `app.js` called the jsonFormer widget with the wrong API. The tab now renders each Alpaca device's settings form (keys starting with `#` are shown read-only) and "Update" sends the edited values.
+- **Dome tab "Live Status"** text was dark on dark; it is readable now.
+- **Devices tab showed only the SafetyMonitor form.** The device sub-tab container lacked Bootstrap's `tab-content` class, so inactive forms stayed in the layout (invisible) and pushed the ObservingConditions and Dome forms far below the visible area. The three forms also reused the same element ids; ids are now unique per form.
+- **Saving a settings tab wiped its form.** Success/error alerts replaced the whole form container (Hardware, Safety, Dome, MQTT, Devices); alerts now go into their own slot above the form.
+- ConformU findings (run against a bare board, no sensors, driver None):
+  - `IsSafe` threw NotConnected while disconnected; ASCOM requires `False`. It now answers without a connection and returns `False` until connected.
+  - Parameter names in PUT bodies are now matched case-sensitively, as the Alpaca spec requires (GET query names stay case-insensitive): a wrongly cased PUT parameter is a 400, a wrongly cased `ClientTransactionID` is ignored.
+  - Dome with no driver configured: `CanSetShutter` is now `False` (was `True`), `OpenShutter`/`CloseShutter` return NotImplemented (0x400) instead of InvalidOperation, and `AbortSlew` is a successful no-op (it must never fail). With a driver configured nothing changes.
+
+### Changed
+
+- **The web UI is embedded in the firmware.** It moved from `data/www/` to `web/`. `scripts/web_assets.py` (PlatformIO `extra_scripts = pre:`) gzips every file in `web/` at build time (files already ending in `.gz` are taken as is) and generates `$BUILD_DIR/web_assets/web_assets_data.h`. `src/WebUi.cpp` (`registerWebUi()`, called from `main.cpp`) serves the assets from flash at `/setup`, `/js/*` and `/css/*` with exact path matching, `Content-Encoding: gzip`, an ETag (hash of the content) and `Cache-Control: no-cache` (browsers revalidate with a cheap 304, so after a firmware update the browser never keeps an old UI). Reasons: (a) the truncation above, (b) the concurrency failures above, (c) UI and firmware can no longer get out of sync: one `firmware.bin`, one OTA.
+- **SPIFFS no longer holds the web UI**; it only holds `/config.json`, `/settings.json` (and temporary files of atomic saves). It is formatted automatically on first boot if empty or unformatted.
+- `pio run -t uploadfs` / `buildfs` are no longer needed for the UI and `spiffs.bin` is no longer part of installation or updates. A full install is bootloader + partitions + boot_app0 + firmware (4 files, no `spiffs.bin` at 0x310000). Updating the firmware (`POST /api/ota/upload` or the OTA tab "Firmware image") updates the UI too. Changes to `web/` require rebuilding and flashing the firmware. `POST /api/ota/fs` still exists (legacy/advanced: replaces the SPIFFS image, config files are kept) but is not needed for UI updates.
+- Libraries: `ESP32Async/ESPAsyncWebServer` 3.6.0 -> 3.12.1 and `ESP32Async/AsyncTCP` 3.3.2 -> 3.6.1. The platform stays pinned to `espressif32@6.4.0` (Arduino core 2.0.x, still required). The upgrade also reduced the concurrency failures.
+- **Correction:** the 2.1.0 notes said the jsonFormer `eval()` had been removed; that was not actually true. jsonFormer no longer uses `eval()` as of this change.
+
+### Added
+
+- **Web UI in English and Spanish.** An EN/ES switch in the page header; the choice is remembered per browser (default: the browser language). `web/js/i18n.js` holds the Spanish dictionary keyed by the English text, translates the page and dynamically built content, and leaves device-provided values (SSIDs, device names, server messages) untranslated. Untranslated text falls back to English.
+
+- `GET /api/system` (read-only, no API key, diagnostics): `{"uptime_s", "free_heap", "min_free_heap", "max_alloc_heap"}`.
+
+### Security
+
+- ESPAsyncWebServer 3.6.0 is affected by published advisories (CRLF injection, fixed in 3.7.9; CVE-2026-54571 multipart-boundary DoS, fixed in 3.11.1). Upgrading to 3.12.1 fixes both.
+- jsonFormer no longer evaluates strings with `eval()`.
+
 ## 2.1.0 (unreleased, 2026-12-02)
 
 Large refactor of roof control, safety logic, Alpaca conformance, sensors, settings and network code, driven by the code review in [REVIEW.md](REVIEW.md) (commits b0bcc22..193449c). **Not yet validated on hardware or with ASCOM ConformU.** Re-check wiring and settings before trusting a roof to this version.

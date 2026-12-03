@@ -10,6 +10,7 @@
 #include "MqttClient.h"
 #include "OTAHandler.h"
 #include "ApiAuth.h"
+#include "WebUi.h"
 
 #include "AlpacaServer.h"
 #include "SafetyMonitorDevice.h"
@@ -161,6 +162,7 @@ void setup()
 
     // --- Register REST API endpoints for web UI ---
     AsyncWebServer* srv = alpacaServer.getServerTCP();
+    registerWebUi(srv);   // /setup, /js/*, /css/* embedded in the firmware
 
     // Settings export (no secrets)
     srv->on("/api/settings/export", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -194,6 +196,16 @@ void setup()
     // Sensor health
     srv->on("/api/sensors/health", HTTP_GET, [](AsyncWebServerRequest *request) {
         request->send(200, "application/json", sensorManager.healthJson());
+    });
+
+    // System diagnostics (read-only): heap headroom and uptime
+    srv->on("/api/system", HTTP_GET, [](AsyncWebServerRequest *request) {
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "{\"uptime_s\":%lu,\"free_heap\":%u,\"min_free_heap\":%u,\"max_alloc_heap\":%u}",
+                 (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap(),
+                 (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+        request->send(200, "application/json", buf);
     });
 
     // Safety state
