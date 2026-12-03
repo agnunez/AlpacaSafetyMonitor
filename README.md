@@ -8,8 +8,8 @@ ESP32 firmware that exposes an observatory **roll-off roof** to ASCOM Alpaca cli
 
 > **Status: not yet validated with roof hardware or sensors.** The logic has 180 native unit tests. On a bare
 > ESP32 (no sensors, no roof driver) [ConformU](https://github.com/ASCOMInitiative/ConformU) 4.0 reports
-> 0 errors and 0 issues for SafetyMonitor and Dome and a clean Alpaca protocol check for all three devices;
-> ObservingConditions reports issues only because no sensor delivers readings. Repeat ConformU with the
+> 0 errors, 0 warnings and 0 issues for SafetyMonitor, ObservingConditions and Dome and a clean Alpaca
+> protocol check for all three devices (firmware 2.1.2). Repeat ConformU with the
 > sensors and the roof driver connected before relying on it.
 > Treat the roof control as experimental and keep a hardware emergency stop and over-travel limits in the circuit.
 
@@ -101,7 +101,7 @@ All devices answer the common members `connected` (GET/PUT), `connect`, `disconn
 | Device | Interface version | Device-specific members | Notes |
 |---|---|---|---|
 | SafetyMonitor (`safetymonitor/0`) | 3 | `issafe` | Reports the supervisor's effective safety. `devicestate`: `IsSafe` |
-| ObservingConditions (`observingconditions/0`) | 2 | `averageperiod` (GET, PUT only 0), `temperature`, `humidity`, `pressure`, `dewpoint`, `skytemperature`, `cloudcover`, `skybrightness`, `skyquality`, `rainrate`, `starfwhm`, `windspeed`, `windgust`, `winddirection`, `sensordescription`, `timesincelastupdate`, `refresh` | A property is implemented iff a registered sensor provides it; otherwise NotImplemented. Today: temperature, humidity, pressure, dew point (BME280), sky temperature, cloud cover (MLX90614); sky brightness and sky quality with the TSL2591 enabled. Rain, wind and FWHM are NotImplemented. No valid reading gives ValueNotSet (0x402). `refresh` is NotImplemented. Cloud cover is an uncalibrated estimate (100 + 6 x sky temperature, clamped), SQM is an uncalibrated estimate |
+| ObservingConditions (`observingconditions/0`) | 2 | `averageperiod` (GET, PUT only 0), `temperature`, `humidity`, `pressure`, `dewpoint`, `skytemperature`, `cloudcover`, `skybrightness`, `skyquality`, `rainrate`, `starfwhm`, `windspeed`, `windgust`, `winddirection`, `sensordescription`, `timesincelastupdate`, `refresh` | A property is implemented iff a sensor providing it has initialised successfully (at boot or a later reconnect); otherwise NotImplemented. `timesincelastupdate` returns -1 when no valid reading was ever received. Today: temperature, humidity, pressure, dew point (BME280), sky temperature, cloud cover (MLX90614); sky brightness and sky quality with the TSL2591 enabled. Rain, wind and FWHM are NotImplemented. No valid reading gives ValueNotSet (0x402). `refresh` is NotImplemented. Cloud cover is an uncalibrated estimate (100 + 6 x sky temperature, clamped), SQM is an uncalibrated estimate |
 | Dome (`dome/0`) | 3 | `shutterstatus`, `slewing`, `slaved` (GET, PUT false), `athome`, `atpark`, `azimuth`/`altitude` (NotImplemented), `cansetshutter` (true when a roof driver is configured) and the other `can*` (false), `openshutter`, `closeshutter`, `abortslew`, `slewto*`, `park`, `setpark`, `findhome`, `synctoazimuth` (NotImplemented) | Shutter only. `slewing` is true while Opening/Closing. Refused commands return InvalidOperation (0x40B) with a message (unsafe, faulted, busy, gate kit cannot stop). Without a configured driver `openshutter`/`closeshutter` return NotImplemented and `abortslew` succeeds as a no-op. `abortslew` is NotSupported on the gate kit. `devicestate`: `ShutterStatus`, `Slewing`, `AtHome`, `AtPark` |
 
 Custom Actions (Dome): `SetSafetyOverride` (parameter `true`/`false`, API key required when set), `GetSafetyOverride` and `ClearError` (re-derives the roof state from the endstops, can never drive the motor, therefore unauthenticated like OpenShutter/CloseShutter; returns the result code as string). Results are strings.

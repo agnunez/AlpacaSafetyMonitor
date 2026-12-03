@@ -1,6 +1,6 @@
 # Monitor de Seguridad Alpaca ESP32 para Observatorio
 
-## Manual de Usuario v2.1.1
+## Manual de Usuario v2.1.2
 
 ---
 
@@ -581,7 +581,7 @@ Para verificar que el firmware se grabo correctamente:
 4. Debe aparecer en la consola:
 
 ```
-# AlpacaESP32 Safety Monitor v2.1.1
+# AlpacaESP32 Safety Monitor v2.1.2
 # SettingsManager: No config file, using defaults
 # WiFiManager: No stored credentials, starting AP mode
 # WiFiManager: AP started, SSID: 'alpaca_esp32' (WPA2), IP: 192.168.4.1
@@ -1089,7 +1089,7 @@ Permite actualizar por WiFi sin cable USB el **firmware**, que incluye la interf
 
 | Elemento | Descripcion |
 | -------- | ----------- |
-| Current Version | Version del firmware instalado (por ejemplo "2.1.1") |
+| Current Version | Version del firmware instalado (por ejemplo "2.1.2") |
 | Firmware image (firmware.bin) + MD5 (opcional) | Selector del `.bin` del firmware y, opcionalmente, su suma MD5 (32 caracteres hexadecimales) para verificar la integridad |
 | Upload & Flash firmware | Sube y graba el firmware |
 | Filesystem image + MD5 (opcional) | Uso avanzado/heredado: reemplaza la imagen SPIFFS. **No es necesario** para actualizar la interfaz web |
@@ -1372,7 +1372,7 @@ Por defecto un dispositivo nuevo **no tiene clave de API** (todo esta abierto y 
 
 **Alpaca** es la version moderna y multiplataforma de ASCOM que funciona a traves de HTTP/REST por red. No requiere instalar drivers COM de Windows. Cualquier dispositivo en la red local puede ser descubierto y utilizado.
 
-> **Estado de validacion**: esta version del firmware **no ha sido validada aun contra hardware real ni con la herramienta oficial de conformidad ASCOM (ConformU)**. Se recomienda ejecutar ConformU contra cada uno de los tres dispositivos antes de confiar en el sistema (seccion 8.8).
+> **Estado de validacion**: ConformU 4.0 sobre una placa sin sensores ni driver del techo (firmware 2.1.2): SafetyMonitor, ObservingConditions y Dome sin errores, avisos ni incidencias, y protocolo Alpaca correcto en los tres. **Aun no se ha validado con los sensores ni con el techo real**: ejecute ConformU contra los tres dispositivos con su hardware conectado antes de confiar en el sistema (seccion 8.8).
 
 ### 8.2 Descubrimiento UDP (puerto 32227) y dispositivos
 
@@ -1450,7 +1450,7 @@ Tipo ASCOM: `observingconditions`, InterfaceVersion **2**. Una propiedad esta **
 
 **Propiedades NotImplemented:** WindSpeed, WindGust, WindDirection (no hay anemometro), RainRate (no hay sensor de lluvia), StarFWHM, y `refresh`. Con el TSL2591 desactivado, SkyBrightness y SkyQuality tambien son NotImplemented.
 
-Otros miembros: `averageperiod` (GET: 0; PUT solo acepta 0 = instantaneo, otro valor da InvalidValue), `sensordescription` y `timesincelastupdate` (con parametro `SensorName`; vacio = la lectura mas reciente de cualquier sensor). Un sensor sin lectura valida devuelve el error ASCOM **ValueNotSet** (no un 0). `devicestate` lista solo las propiedades implementadas.
+Otros miembros: `averageperiod` (GET: 0; PUT solo acepta 0 = instantaneo, otro valor da InvalidValue), `sensordescription` y `timesincelastupdate` (con parametro `SensorName`; vacio = la lectura mas reciente de cualquier sensor). Solo se declaran implementadas las magnitudes de los sensores que se han detectado (al arrancar o al reconectar); las de un sensor ausente devuelven NotImplemented. Un sensor detectado pero sin lectura valida devuelve el error ASCOM **ValueNotSet** (no un 0), y `timesincelastupdate` devuelve -1 si nunca hubo lectura valida. `devicestate` lista solo las propiedades implementadas.
 
 > **Nota sobre el SQM**: el SkyQuality del TSL2591 es una **estimacion no calibrada** (se calcula a partir de lux con la referencia estandar de 108000 lux = 0 mag/arcsec2 mas el *SQM calibration offset* de la pestana Hardware). Calibrelo contra un SQM de referencia si necesita valores cientificos.
 
@@ -1976,7 +1976,7 @@ El monitor serial es la herramienta mas valiosa para diagnosticar problemas. Tod
 
 | Mensaje | Significado |
 | ------- | ----------- |
-| `# AlpacaESP32 Safety Monitor v2.1.1` | Firmware arrancado correctamente |
+| `# AlpacaESP32 Safety Monitor v2.1.2` | Firmware arrancado correctamente |
 | `# SettingsManager: Config loaded (schema v2)` | Configuracion cargada desde flash |
 | `# SettingsManager: config.json migrated to schema v2` | Migracion desde la v2.0 (seccion 16) |
 | `# SettingsManager: config.json unreadable -> kept as config.bad.json, using defaults` | Configuracion danada, arrancando con valores de fabrica |
@@ -2199,11 +2199,12 @@ Si en cambio borra la flash por completo (ERASE / `erase_flash`), la configuraci
 
 | Version | Fecha | Cambios principales |
 | ------- | ----- | ------------------- |
+| v2.1.2 | 2026-12-03 | ObservingConditions declara solo los sensores detectados y `timesincelastupdate` devuelve -1 sin lectura; ConformU sin incidencias en los tres dispositivos (placa sin sensores) |
 | v2.1.1 | 2026-12-03 | Interfaz web incluida en el firmware (ya no existe `spiffs.bin`; una sola actualizacion OTA de `firmware.bin` actualiza tambien la interfaz) y disponible en ingles y espanol; corregidas la pestana Devices (formularios de los tres dispositivos), la perdida del formulario al guardar y la carga incompleta de paginas; correcciones de conformidad ASCOM (IsSafe desconectado, parametros PUT sensibles a mayusculas, Dome sin driver); servidor web actualizado por avisos de seguridad; nuevo `GET /api/system` |
 | v2.1.0 | 2026-12-02 | Techo con dos drivers (puente H BTS7960/IBT-2 y kit de puerta de nivel), finales de carrera NC, pulsadores ABRIR/CERRAR/PARO y baliza; tarea y supervisor del techo con cierre automatico por nivel, reintentos, alarma y gracia de arranque; seguridad con **veto**, datos obsoletos = inseguro, tendencia de temperatura del cielo y limites de antiguedad configurables; dispositivo Alpaca **Dome** y conformidad ASCOM (SafetyMonitor 3, Dome 3, ObservingConditions 2); sensor opcional TSL2591 (SQM) con registro de sensores; almacenamiento v2 (`/config.json`, secretos en NVS), validacion central de la configuracion y migracion automatica desde la v2.0; clave de API con hash y bloqueo 429; OTA de firmware y sistema de archivos con MD5 y rechazo si el techo se mueve; WiFi no bloqueante con AP WPA2 y portal cautivo; MQTT con retencion, ultima voluntad (`status`) y `dome/state`; documentacion de hardware con esquemas |
 | v2.0.0 | 2026-05-03 | Version inicial documentada. Reescritura completa del firmware con interfaz web de 9 pestanas, logica de seguridad con histeresis y tendencias, soporte MQTT, OTA, backup/restore, portal cautivo WiFi, control de rele configurable |
 
 ---
 
-*Este manual corresponde al firmware AlpacaESP32 Safety Monitor v2.1.1*
+*Este manual corresponde al firmware AlpacaESP32 Safety Monitor v2.1.2*
 *Proyecto basado en ASCOM Alpaca para ESP32*

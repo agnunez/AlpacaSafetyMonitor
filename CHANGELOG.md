@@ -2,6 +2,15 @@
 
 All notable changes to AlpacaSafetyRoR. Version number: `include/version.h` (`FW_VERSION`).
 
+## 2.1.2 (2026-12-03)
+
+### Changed
+
+- **ObservingConditions reports only the sensors that are present.** A measurement is "implemented" once a sensor that provides it has initialised successfully (at boot or at a later reconnect; it then stays implemented, so a sensor that fails later reports a missing reading instead of disappearing). A sensor absent since boot no longer makes its properties answer "no value has been set" forever: they, `SensorDescription` and `TimeSinceLastUpdate` answer NotImplemented consistently. The ObservingConditions settings form in the Devices tab lists only those measurements.
+- **`TimeSinceLastUpdate` returns -1 instead of an error** when no valid reading has ever been received, as the ASCOM specification requires (also for the mandatory empty `SensorName`).
+
+ConformU 4.0 on a bare board (no sensors, roof driver None): SafetyMonitor, ObservingConditions and Dome report 0 errors, 0 warnings and 0 issues; the Alpaca protocol check is clean for all three.
+
 ## 2.1.1 (2026-12-03)
 
 ### Fixed

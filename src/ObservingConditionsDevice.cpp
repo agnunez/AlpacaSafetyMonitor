@@ -65,17 +65,18 @@ void ObservingConditionsDevice::aGetTimeSinceLastUpdate(AsyncWebServerRequest* r
     std::string name;
     if (!_alpacaServer->requireString(r, "SensorName", name)) return;
     if (name.empty()) {                 // most recent update of any sensor
+        // Mandatory member. ASCOM: return a negative value when no valid value has
+        // ever been received (also the case when no sensor is detected at all).
         uint32_t best;
-        if (!_sensors.minAgeMs(best)) { _alpacaServer->respondError(r, ErrValueNotSet, "No valid reading available"); return; }
-        _alpacaServer->respondDouble(r, best / 1000.0);
+        _alpacaServer->respondDouble(r, _sensors.minAgeMs(best) ? best / 1000.0 : -1.0);
         return;
     }
     Measurement m;
     if (!sensorcore::measurementFromProperty(name.c_str(), m)) { _alpacaServer->respondError(r, ErrInvalidValue, "Unknown SensorName"); return; }
     if (!_sensors.provides(m)) { notImplemented(r, name.c_str()); return; }
     float v; uint32_t age; const char* nm;
-    if (!_sensors.read(m, v, age, nm)) { _alpacaServer->respondError(r, ErrValueNotSet, "No valid reading available"); return; }
-    _alpacaServer->respondDouble(r, age / 1000.0);
+    // No valid current reading -> negative value (ASCOM convention), not an error.
+    _alpacaServer->respondDouble(r, _sensors.read(m, v, age, nm) ? age / 1000.0 : -1.0);
 }
 
 void ObservingConditionsDevice::aPutAveragePeriod(AsyncWebServerRequest* r)

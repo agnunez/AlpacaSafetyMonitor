@@ -144,7 +144,7 @@ AFTER FLASHING
     Error "unconfigured" until you do. For NC endstop switches to GND leave
     "active LOW" unticked.
   - Bench-test with the motor disconnected first (docs/hardware/HARDWARE.md).
-  - ConformU 4.0 was run on a bare board only (no sensors, no roof driver).
+  - ConformU 4.0: 0 issues for all three devices, on a bare board only (no sensors, no roof driver).
     Repeat it with your sensors and roof hardware connected.
 
 SHA-256
